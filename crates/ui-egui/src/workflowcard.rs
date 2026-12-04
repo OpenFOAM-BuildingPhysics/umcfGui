@@ -1,9 +1,9 @@
 //! The workflow description's cards (`workflow.region`, `workflow.patch`, `workflow.material`,
-//! `workflow.component`, `mesh.split`, `mesh.snappy`): each frame, the names their fields offer
-//! (the description's regions, a region's patches and materials, the material models of the
-//! solver, the air's patches), and what they describe filled in when it is chosen (a region's
-//! kind, a patch's role, partner and the patches it is made of, a material's model, a region's
-//! snappy entry).
+//! `workflow.zone`, `workflow.component`, `mesh.split`, `mesh.snappy`): each frame, the names
+//! their fields offer (the description's regions, a region's patches, materials and cell zones,
+//! the material models of the solver, the air's patches), and what they describe filled in when
+//! it is chosen (a region's kind, a patch's role, partner and the patches it is made of, a
+//! material's model, a zone's box or surface, a region's snappy entry).
 
 use umcf_model::RegionKind;
 use umcf_model::description::Description;
@@ -14,10 +14,11 @@ use crate::forms::{FormState, Kind, PARTNER_PATCHES};
 use serde_json::Value;
 
 /// The cards this fills.
-pub(crate) const CARDS: [&str; 10] = [
+pub(crate) const CARDS: [&str; 11] = [
     "workflow.region",
     "workflow.patch",
     "workflow.material",
+    "workflow.zone",
     "workflow.component",
     "material.set",
     "case.new",
@@ -33,6 +34,7 @@ pub(crate) fn fill_key(id: &str, f: &FormState) -> String {
     match id {
         "workflow.patch" => format!("{}/{}", v("region"), v("patch")),
         "workflow.material" | "material.set" => format!("{}/{}", v("region"), v("material")),
+        "workflow.zone" => format!("{}/{}", v("region"), v("zone")),
         "workflow.component" => v("component"),
         // Nothing the case says fills them.
         "case.new" | "region.add" | "workflow.settings" => String::new(),
@@ -102,6 +104,30 @@ fn described(
         "workflow.material" => {
             let m = r.materials.iter().find(|m| m.name == value("material"))?;
             Some(vec![("model", m.model.clone().unwrap_or_default())])
+        }
+        "workflow.zone" => {
+            use umcf_model::topo_set::Cells;
+            let z = r.zones.iter().find(|z| z.name == value("zone"))?;
+            let point = |p: &[f64; 3]| {
+                p.iter().map(|x| crate::forms::number_text(&Value::from(*x))).collect::<Vec<_>>().join("|")
+            };
+            Some(match &z.cells {
+                Cells::Box { min, max } => {
+                    vec![
+                        ("min", point(min)),
+                        ("max", point(max)),
+                        ("surface", String::new()),
+                        ("outside", String::new()),
+                    ]
+                }
+                // More than one outside point isn't shown: the field holds one (Edit as JSON).
+                Cells::Surface { file, outside } => vec![
+                    ("min", String::new()),
+                    ("max", String::new()),
+                    ("surface", file.clone()),
+                    ("outside", if let [one] = outside.as_slice() { point(one) } else { String::new() }),
+                ],
+            })
         }
         "mesh.snappy" => {
             // The region whose background mesh it starts from; empty: its own blockMesh's.
@@ -204,6 +230,7 @@ fn card_fields(id: &str) -> &'static [&'static str] {
         "workflow.region" => &["kind"],
         "workflow.patch" => &["role", "partner", "from", "type"],
         "workflow.material" => &["model"],
+        "workflow.zone" => &["min", "max", "surface", "outside"],
         "material.set" => &["coefficients"],
         "mesh.split" => &["of", "zone", "dict"],
         // The background is filled when the region has no snappy entry too.
@@ -258,7 +285,13 @@ impl App {
         }
         if !matches!(
             id,
-            "workflow.region" | "workflow.patch" | "workflow.material" | "material.set" | "mesh.split" | "mesh.snappy"
+            "workflow.region"
+                | "workflow.patch"
+                | "workflow.material"
+                | "workflow.zone"
+                | "material.set"
+                | "mesh.split"
+                | "mesh.snappy"
         ) {
             return;
         }
@@ -368,6 +401,11 @@ impl App {
                         .map(|r| r.name.clone())
                         .collect();
                     options.insert("background", before);
+                }
+                "workflow.zone" => {
+                    let zones =
+                        d.region(&region).map(|r| r.zones.iter().map(|z| z.name.clone()).collect()).unwrap_or_default();
+                    options.insert("zone", zones);
                 }
                 "workflow.material" => {
                     let solids =

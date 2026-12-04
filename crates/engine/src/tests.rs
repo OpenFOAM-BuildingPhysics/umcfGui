@@ -5130,7 +5130,7 @@ fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
         s.execute("case.open", &json!({ "path": dir.to_str().unwrap() })).unwrap();
         let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
-        assert!(e.contains("the mesh and steps of region street in system/umcfWorkflow run neither changeDictionary nor createPatch"), "{e}");
+        assert!(e.contains("the mesh and steps of region street in system/umcfWorkflow run none of changeDictionary, createPatch, topoSet or setSet"), "{e}");
         let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
         assert!(
             out.data["notes"][0]
@@ -5282,7 +5282,7 @@ fn each_create_patch_dict_is_written_from_the_patches_made_of_others() {
         s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
         let before = std::fs::read_to_string(&hand).unwrap();
         let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
-        assert!(out.message.contains("1 createPatchDict left as it is"), "{}", out.message);
+        assert!(out.message.contains("1 file left as it is"), "{}", out.message);
         // Left as it is isn't the same as described already.
         assert!(!out.message.starts_with("the dictionaries are as"), "{}", out.message);
         assert_eq!(out.data["left"], json!(["system/air/createPatchDict"]), "{}", out.data);
@@ -5353,7 +5353,423 @@ fn each_create_patch_dict_is_written_from_the_patches_made_of_others() {
                 .starts_with("system/umcfWorkflow: the createPatchDicts can't be written from the description")
         );
         let e = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap_err().to_string();
-        assert!(e.contains("run neither changeDictionary nor createPatch"), "{e}");
+        assert!(e.contains("run none of changeDictionary, createPatch, topoSet or setSet"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// `workflow.zone` and the files that make the zones: a region's topoSetDict, OpenFOAM-8's setSet
+/// batch, said by the case check while missing or otherwise, written by `workflow.dictionaries`
+/// (a case's own edited by hand only with replace, one holding what the zones can't say never).
+#[test]
+fn each_topo_set_file_is_written_from_the_zones() {
+    use umcf_model::workflow::RegionStep;
+    for version in [8, 12] {
+        let dir = std::env::temp_dir().join(format!("umcf-engine-{}-topo-set-{version}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::with_backup(".umcfgui/backup/test");
+        s.execute("case.new", &canyon_params(&dir, version)).unwrap();
+        // The air runs topoSet, the street setSet with its batch (OpenFOAM-12: topoSet).
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        for r in &mut d.regions {
+            r.steps = match r.name.as_str() {
+                "air" => vec![RegionStep::Sets { setset_batch: None }],
+                "street" => vec![RegionStep::Sets { setset_batch: Some("system/street/setset.batch".into()) }],
+                _ => Vec::new(),
+            };
+        }
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s
+            .execute(
+                "workflow.zone",
+                &json!({"region": "street", "zone": "soil", "min": [-1000, -1000, -10], "max": [1000, 1000, -0.1]}),
+            )
+            .unwrap();
+        assert_eq!(out.message, "system/umcfWorkflow: zone soil of region street added");
+        let street = out.data["description"]["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "street")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            street["zones"],
+            json!([{"name": "soil", "min": [-1000.0, -1000.0, -10.0], "max": [1000.0, 1000.0, -0.1]}])
+        );
+        s.execute(
+            "workflow.zone",
+            &json!({"region": "street", "zone": "brick", "min": [-1000, -1000, -0.1], "max": [1000, 1000, 10]}),
+        )
+        .unwrap();
+        // One outside point given as it is.
+        let out = s
+            .execute(
+                "workflow.zone",
+                &json!({"region": "air", "zone": "trees", "surface": "trees.stl", "outside": [10, 10, 50]}),
+            )
+            .unwrap();
+        assert_eq!(out.message, "system/umcfWorkflow: zone trees of region air added");
+        let desc = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string();
+        assert!(desc.contains("{ surface trees.stl; outside ( ( 10 10 50 ) ); }"), "{desc}");
+        // Changed in place: the order stays.
+        let out = s
+            .execute(
+                "workflow.zone",
+                &json!({"region": "street", "zone": "soil", "min": [-1000, -1000, -12], "max": [1000, 1000, -0.1]}),
+            )
+            .unwrap();
+        assert_eq!(out.message, "system/umcfWorkflow: zone soil of region street changed");
+        let names: Vec<String> = s
+            .case()
+            .unwrap()
+            .description()
+            .unwrap()
+            .0
+            .region("street")
+            .unwrap()
+            .zones
+            .iter()
+            .map(|z| z.name.clone())
+            .collect();
+        assert_eq!(names, ["soil", "brick"]);
+        // What isn't given is kept: one corner changed.
+        s.execute("workflow.zone", &json!({"region": "street", "zone": "brick", "max": [1000, 1000, 12]})).unwrap();
+        let zones = |s: &Session, r: &str| s.case().unwrap().description().unwrap().0.region(r).unwrap().zones.clone();
+        assert_eq!(
+            zones(&s, "street")[1].cells,
+            umcf_model::topo_set::Cells::Box { min: [-1000.0, -1000.0, -0.1], max: [1000.0, 1000.0, 12.0] }
+        );
+        // The card sends the box as filled (whole numbers as typed) with the surface typed: the
+        // surface replaces it; and back, the outside point as filled.
+        s.execute(
+            "workflow.zone",
+            &json!({"region": "street", "zone": "brick", "min": [-1000, -1000, -0.1], "max": [1000, 1000, 12], "surface": "b.stl", "outside": [0, 0, 50]}),
+        )
+        .unwrap();
+        assert_eq!(
+            zones(&s, "street")[1].cells,
+            umcf_model::topo_set::Cells::Surface { file: "b.stl".into(), outside: vec![[0.0, 0.0, 50.0]] }
+        );
+        s.execute(
+            "workflow.zone",
+            &json!({"region": "street", "zone": "brick", "min": [-1000, -1000, -0.1], "max": [1000, 1000, 10], "surface": "b.stl", "outside": [0, 0, 50]}),
+        )
+        .unwrap();
+        assert_eq!(
+            zones(&s, "street")[1].cells,
+            umcf_model::topo_set::Cells::Box { min: [-1000.0, -1000.0, -0.1], max: [1000.0, 1000.0, 10.0] }
+        );
+        // Refused: no cells, both kinds, cells and remove, a min above its max, a surface elsewhere.
+        for (p, what) in [
+            (json!({"region": "street", "zone": "x"}), "give the zone's cells"),
+            (
+                json!({"region": "street", "zone": "x", "min": [0, 0, 0], "max": [1, 1, 1], "surface": "a.stl", "outside": [0, 0, 5]}),
+                "a box (min, max) or a surface (surface, outside), not both",
+            ),
+            // A box zone given a surface without its outside points.
+            (
+                json!({"region": "street", "zone": "soil", "surface": "a.stl"}),
+                "give the points outside the surface too",
+            ),
+            // A corner alone of a zone that isn't there yet.
+            (json!({"region": "street", "zone": "x", "max": [1, 1, 1]}), "give the zone's cells"),
+            // Both, and the box isn't the zone's as described.
+            (
+                json!({"region": "street", "zone": "soil", "min": [0, 0, 0], "max": [1, 1, 1], "surface": "a.stl", "outside": [0, 0, 5]}),
+                "not both",
+            ),
+            (json!({"region": "street", "zone": "soil", "remove": true, "min": [0, 0, 0]}), "not both"),
+            (json!({"region": "street", "zone": "x", "min": [0, 0, 1], "max": [1, 1, 0]}), "min above its max"),
+            (
+                json!({"region": "street", "zone": "x", "surface": "sub/a.stl", "outside": [0, 0, 5]}),
+                "isn't the name of a file of constant/triSurface",
+            ),
+            (json!({"region": "street", "zone": "x", "min": [0, 0], "max": [1, 1, 1]}), "min is a point"),
+            (
+                json!({"region": "street", "zone": "1x", "min": [0, 0, 0], "max": [1, 1, 1]}),
+                "not a plain OpenFOAM name",
+            ),
+            (json!({"region": "nowhere", "zone": "x", "min": [0, 0, 0], "max": [1, 1, 1]}), "region nowhere is not in"),
+        ] {
+            let e = s.execute("workflow.zone", &p).unwrap_err().to_string();
+            assert!(e.contains(what), "{p}: {e}");
+        }
+        let said = |s: &mut Session| -> Vec<String> {
+            let check = s.execute("case.check", &Value::Null).unwrap();
+            check.data["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["code"] == "workflow.topo-set")
+                .map(|d| format!("{}: {}", d["path"].as_str().unwrap_or(""), d["message"].as_str().unwrap_or("")))
+                .collect()
+        };
+        let street_file = if version == 8 { "system/street/setset.batch" } else { "system/street/topoSetDict" };
+        let tool = if version == 8 { "setSet" } else { "topoSet" };
+        assert_eq!(
+            said(&mut s),
+            [
+                "system/air/topoSetDict: not there, and topoSet reads it for region air: workflow.dictionaries writes it from the zones of region air".to_string(),
+                format!("{street_file}: not there, and {tool} reads it for region street: workflow.dictionaries writes it from the zones of region street"),
+            ]
+        );
+        let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
+        let written: Vec<&str> = out.data["written"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(written.contains(&"system/air/topoSetDict") && written.contains(&street_file), "{}", out.data);
+        assert_eq!(said(&mut s), Vec::<String>::new());
+        s.execute("case.save", &json!({})).unwrap();
+        let text = std::fs::read_to_string(dir.join(street_file)).unwrap();
+        assert!(umcf_model::blocks::untouched(&text), "{text}");
+        if version == 8 {
+            assert!(text.contains("cellSet soil new boxToCell (-1000 -1000 -12)(1000 1000 -0.1)\ncellZoneSet soil new setToCellZone soil\n"), "{text}");
+        } else {
+            assert!(
+                text.contains("source  boxToCell;")
+                    && text.contains("box             (-1000 -1000 -12)(1000 1000 -0.1);"),
+                "{text}"
+            );
+        }
+        // Again: nothing to write.
+        let again = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap();
+        assert!(again.unchanged, "{}", again.message);
+        // The case's own making just the zones described (here: umcfGui's without its stamp, a
+        // comment added): as it is, not written over, nothing said.
+        let hand = dir.join(street_file);
+        let mark = if version == 8 { "# checksum" } else { "// checksum" };
+        let theirs = format!("{}\n", text.replace(mark, if version == 8 { "# mine" } else { "// mine" }));
+        std::fs::write(&hand, &theirs).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        assert_eq!(said(&mut s), Vec::<String>::new());
+        let out = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap();
+        assert!(out.data["unchanged"].to_string().contains(street_file), "{}", out.data);
+        s.execute("case.save", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(&hand).unwrap(), theirs);
+        // Edited by hand: said, kept without replace, written with it.
+        let own = if version == 8 {
+            "cellSet soil new boxToCell (0 0 0)(1 1 1)\ncellZoneSet soil new setToCellZone soil\n".to_string()
+        } else {
+            "actions ( { name soil; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0)(1 1 1); } } { name soil; type cellZoneSet; action new; source setToCellZone; sourceInfo { set soil; } } );\n".to_string()
+        };
+        std::fs::write(&hand, &own).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let hand_said = said(&mut s);
+        assert_eq!(hand_said.len(), 1, "{hand_said:?}");
+        assert!(
+            hand_said[0].contains("the case's own makes the zones otherwise than the description of region street does (zone soil is made of other cells there, and 1 more)"),
+            "{hand_said:?}"
+        );
+        let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
+        assert!(e.contains(&format!("{street_file} was edited by hand")), "{e}");
+        let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
+        assert_eq!(out.data["replaced"], json!([street_file]), "{}", out.data);
+        s.execute("case.save", &json!({})).unwrap();
+        // One holding what the zones can't say: never written over, even with replace.
+        let odd = if version == 8 {
+            own.replace("boxToCell (0 0 0)(1 1 1)", "cylinderToCell (0 0 0)(0 0 1) 1")
+        } else {
+            own.replace(
+                "source boxToCell; sourceInfo { box (0 0 0)(1 1 1); }",
+                "source cylinderToCell; sourceInfo { p1 (0 0 0); p2 (0 0 1); radius 1; }",
+            )
+        };
+        std::fs::write(&hand, &odd).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
+        assert_eq!(out.data["left"], json!([street_file]), "{}", out.data);
+        assert!(out.message.contains("1 file left as it is"), "{}", out.message);
+        s.execute("case.save", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(&hand).unwrap(), odd);
+        let kept = said(&mut s);
+        assert!(kept[0].contains("the case's own holds what the description can't"), "{kept:?}");
+        // Taken out; the region keeps the other.
+        let out = s.execute("workflow.zone", &json!({"region": "street", "zone": "soil", "remove": true})).unwrap();
+        assert_eq!(out.message, "system/umcfWorkflow: zone soil of region street taken out");
+        let e = s.execute("workflow.zone", &json!({"region": "street", "zone": "soil", "remove": true})).unwrap_err();
+        assert!(e.to_string().contains("region street has no zone soil"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A description without zones (one written before it had them) and the case's own files that
+/// make them: never emptied, even with replace; a batch umcfGui doesn't read is left as it is;
+/// a split by a zone that isn't described refuses its own regions only.
+#[test]
+fn the_zones_files_of_a_description_without_zones_are_left() {
+    use umcf_model::workflow::{MeshBuild, RegionStep, Split};
+    for version in [8, 12] {
+        let dir = std::env::temp_dir().join(format!("umcf-engine-{}-topo-set-old-{version}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::with_backup(".umcfgui/backup/test");
+        s.execute("case.new", &canyon_params(&dir, version)).unwrap();
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        let batch = "street.batch";
+        for r in &mut d.regions {
+            r.steps = match r.name.as_str() {
+                "air" => vec![RegionStep::Sets { setset_batch: None }],
+                "street" if version == 8 => vec![RegionStep::Sets { setset_batch: Some(batch.into()) }],
+                "street" => vec![RegionStep::Sets { setset_batch: None }],
+                _ => Vec::new(),
+            };
+            if r.name == "vegetation" {
+                r.mesh = Some(MeshBuild::Split(Split {
+                    of: "air".into(),
+                    zone: Some("trees".into()),
+                    dict: "system/air/topoSetDict".into(),
+                }));
+            }
+        }
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        let own = "FoamFile { class dictionary; object topoSetDict; }\nactions ( { name soil; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0)(1 1 1); } } { name soil; type cellZoneSet; action new; source setToCellZone; sourceInfo { set soil; } } );\n";
+        std::fs::write(dir.join("system/air/topoSetDict"), own).unwrap();
+        if version == 8 {
+            std::fs::write(dir.join(batch), "cellSet soil new boxToCell (0 0 0)(1 1 1)\n").unwrap();
+        }
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        // The split by trees of air, which describes no zones: its file left out, noted, the rest
+        // written (air's own, making soil, left as it is).
+        let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
+        assert!(
+            out.data["notes"]
+                .to_string()
+                .contains("region vegetation is split from region air by a cell zone region air doesn't describe"),
+            "{}",
+            out.data
+        );
+        // Air describing another zone, not the trees: the same, nothing refused.
+        s.execute("workflow.zone", &json!({"region": "air", "zone": "other", "min": [0, 0, 0], "max": [1, 1, 1]}))
+            .unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
+        assert!(!out.data["written"].to_string().contains("system/air/topoSetDict"), "{}", out.data);
+        let out = s.execute("workflow.dictionaries", &json!({"region": "street", "replace": true})).unwrap();
+        if version == 8 {
+            // Outside system/ and constant/: not read back, so left as it is, the rest written.
+            assert_eq!(out.data["left"], json!([batch]), "{}", out.data);
+            assert!(
+                out.data["notes"].to_string().contains("so it couldn't read it back: left as it is (not written)"),
+                "{}",
+                out.data
+            );
+        }
+        // No split: air's own, making a zone the description doesn't describe (air describes
+        // another), is left.
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        if let Some(r) = d.regions.iter_mut().find(|r| r.name == "vegetation") {
+            r.mesh = None;
+        }
+        s.execute("case.save", &json!({})).unwrap();
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
+        let left: Vec<&str> = out.data["left"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(left.contains(&"system/air/topoSetDict"), "{}", out.data);
+        assert!(
+            out.data["notes"].to_string().contains("it makes zone soil the description of region air doesn't describe"),
+            "{}",
+            out.data
+        );
+        s.execute("case.save", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("system/air/topoSetDict")).unwrap(), own);
+        let check = s.execute("case.check", &Value::Null).unwrap();
+        let said: Vec<String> = check.data["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["code"] == "workflow.topo-set")
+            .map(|d| d["message"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(
+            said.iter().any(|m| m
+                .contains("the case's own makes the zone soil, which the description of region air doesn't describe")),
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|m| m.contains("workflow.dictionaries with replace")), "{said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A split's zone taken out of the region it is split from, the region's last: the file the
+/// split reads isn't written without it (the split would fail), for the region's own step too.
+#[test]
+fn a_split_s_file_isnt_emptied_when_its_zone_goes() {
+    // The split's dict as a script may give it: the same file.
+    for (i, dict) in ["system/air/topoSetDict", "./system//air/topoSetDict"].into_iter().enumerate() {
+        a_split_s_file_with(i, dict);
+    }
+}
+
+fn a_split_s_file_with(i: usize, dict: &str) {
+    use umcf_model::workflow::{MeshBuild, RegionStep, Split};
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-topo-set-split-{i}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 12)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = if r.name == "air" { vec![RegionStep::Sets { setset_batch: None }] } else { Vec::new() };
+        if r.name == "vegetation" {
+            r.mesh = Some(MeshBuild::Split(Split { of: "air".into(), zone: Some("trees".into()), dict: dict.into() }));
+        }
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    s.execute("workflow.zone", &json!({"region": "air", "zone": "trees", "min": [0, 0, 0], "max": [1, 1, 1]})).unwrap();
+    let out = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap();
+    assert_eq!(out.data["written"], json!(["system/air/topoSetDict"]), "{}", out.data);
+    s.execute("case.save", &json!({})).unwrap();
+    let made = std::fs::read_to_string(dir.join("system/air/topoSetDict")).unwrap();
+    s.execute("workflow.zone", &json!({"region": "air", "zone": "trees", "remove": true})).unwrap();
+    let out = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap();
+    assert!(!out.data["written"].to_string().contains("topoSetDict"), "{}", out.data);
+    assert!(
+        out.data["notes"].to_string().contains("system/air/topoSetDict isn't written for the split"),
+        "{}",
+        out.data
+    );
+    s.execute("case.save", &json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("system/air/topoSetDict")).unwrap(), made);
+    // A setSet batch named as another generated file: refused, nothing written.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_batch_named_as_another_dictionary_is_refused() {
+    use umcf_model::workflow::RegionStep;
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-topo-set-clash", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 8)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = if r.name == "street" {
+            vec![
+                RegionStep::ChangeDictionary,
+                RegionStep::Sets { setset_batch: Some("system/street/changeDictionaryDict".into()) },
+            ]
+        } else {
+            Vec::new()
+        };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
+    assert!(
+        e.contains("system/street/changeDictionaryDict would be written as a setSet batch and as another dictionary"),
+        "{e}"
+    );
+    // Another region's dictionary, that region not asked for: refused too.
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = match r.name.as_str() {
+            "air" => vec![RegionStep::ChangeDictionary],
+            "street" => vec![RegionStep::Sets { setset_batch: Some("system/air/changeDictionaryDict".into()) }],
+            _ => Vec::new(),
+        };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
+    assert!(e.contains("system/air/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -15,7 +15,7 @@ pub(super) const SHOW: CommandSpec = CommandSpec {
     label: "Workflow description",
     menu: "Case/Workflow description",
     shortcut: None,
-    params: "scripts: true to also return the scripts workflow.scripts would write from it (scripts, version; scriptsError when none can be: no system/umcfWorkflow of the case's own, a description with problems, no version, a name unsafe in a script, a region split by a cell zone that no script can split: its zone not known, a region named as the zone or the parts, its topoSetDict missing, making no such zone or others too, or whose zones can't be told, the region copied not built before it; a region meshed from another's background that the script can't keep: that region not built before it by steps of its own starting with blockMesh, or a region named as the directory it is kept in), without writing them. Returns the case's workflow description: system/umcfWorkflow as read (source \"file\", with the problems in it), or, when the case has none, as workflow.import would write it from the scripts and meshes (source \"scripts\", with what the import couldn't tell; \"unreadable\" when the file is there but isn't a dictionary, \"disk\" when it is on disk but not in the open case: written or undone since it was opened). Each region: kind (fluid, solid, vegetation), mesh (\"blocks\", the steps that build it in constant/polyMesh ({\"step\": \"blockMesh\" or \"snappyHexMesh\", \"dict\": its dictionary}, {\"step\": \"createPatch\"}, or first {\"step\": \"background\", \"of\": the region whose background mesh it starts from}), or for a region split from another region's mesh by a cell zone {\"from\": \"split\", \"of\": the region copied, \"zone\": the cell zone taken out or null, \"dict\": the topoSetDict that makes it}), blocks (its grid of blocks as mesh.block takes it, null when the description has none), box (the box its blocks are made from, as mesh.box takes it, or null), snappy (its surfaces, boxes and inside point as mesh.snappy takes them, or null), steps, patches with their role (inlet, outlet, side, top, ground, coupled, canopy, interior, bottom, sky), partner, from (the sources createPatch makes it of, as the description has them, a quoted one with its quotes; empty: not made by createPatch) and type (its own type, over the one its role gives; null: none, the role's), and a solid's materials (name: its cell zone; model: its buildingMaterialModel).",
+    params: "scripts: true to also return the scripts workflow.scripts would write from it (scripts, version; scriptsError when none can be: no system/umcfWorkflow of the case's own, a description with problems, no version, a name unsafe in a script, a region split by a cell zone that no script can split: its zone not known, a region named as the zone or the parts, its topoSetDict missing, making no such zone or others too, or whose zones can't be told, the region copied not built before it; a region meshed from another's background that the script can't keep: that region not built before it by steps of its own starting with blockMesh, or a region named as the directory it is kept in), without writing them. Returns the case's workflow description: system/umcfWorkflow as read (source \"file\", with the problems in it), or, when the case has none, as workflow.import would write it from the scripts and meshes (source \"scripts\", with what the import couldn't tell; \"unreadable\" when the file is there but isn't a dictionary, \"disk\" when it is on disk but not in the open case: written or undone since it was opened). Each region: kind (fluid, solid, vegetation), mesh (\"blocks\", the steps that build it in constant/polyMesh ({\"step\": \"blockMesh\" or \"snappyHexMesh\", \"dict\": its dictionary}, {\"step\": \"createPatch\"}, or first {\"step\": \"background\", \"of\": the region whose background mesh it starts from}), or for a region split from another region's mesh by a cell zone {\"from\": \"split\", \"of\": the region copied, \"zone\": the cell zone taken out or null, \"dict\": the topoSetDict that makes it}), blocks (its grid of blocks as mesh.block takes it, null when the description has none), box (the box its blocks are made from, as mesh.box takes it, or null), snappy (its surfaces, boxes and inside point as mesh.snappy takes them, or null), steps, patches with their role (inlet, outlet, side, top, ground, coupled, canopy, interior, bottom, sky), partner, from (the sources createPatch makes it of, as the description has them, a quoted one with its quotes; empty: not made by createPatch) and type (its own type, over the one its role gives; null: none, the role's), a solid's materials (name: its cell zone; model: its buildingMaterialModel), and zones: the cell zones its steps (topoSet, OpenFOAM-8's setSet) or a split from it make, in order, with the cells workflow.zone takes (its zone given as name: {name, min, max}: a box; {name, surface, outside}: a closed surface in constant/triSurface and the points outside it).",
     enabled: needs_case,
     run: show,
     journal: false,
@@ -115,7 +115,7 @@ pub(super) const IMPORT: CommandSpec = CommandSpec {
     label: "Write workflow description",
     menu: "Case/Write workflow description",
     shortcut: None,
-    params: "replace: true to write over the case's system/umcfWorkflow (its comments and hand edits are not kept). Writes the workflow description from the case: its scripts (Allprepare, Allrun) read into the workflow, the region kinds, each patch's role and partner as its mesh and velocity condition tell, each solid's materials as its constant/<region>/transportProperties lists them (buildingMaterials), and the components the case's files switch on (a fluid's grassProperties whose grassModel isn't none and grass isn't off, a limitTemperature entry in the file a fluid's limit is read from (OpenFOAM-12: system/fvConstraints, else system/fvOptions, else constant/fvOptions; OpenFOAM-8: constant/fvOptions, else system/fvOptions), blending on in controlDict), and the settings its files have (deltaT, endTime, writeInterval, the fluids' RAS model, the temperature limit's bounds, blendingCoeffs: a macro, or fluids that differ, noted and left out), each region's grid of blocks read from the blockMeshDict its mesh reads, when that is one (all its blocks one cell each of a grid of stations along x, y and z, each span's cells and grading the same in every block; a dictionary that isn't one, with curved edges, a block over several cells, a scale, an #include or a $macro, is left out with a note; each patch whose type there isn't the one its role (or no role: patch) gives kept in the blocks' types; a region without a mesh given the patches its blocks name, without a role; the dictionary isn't written: mesh.block writes it from the blocks), each region's snappy entry read from the snappyHexMeshDict its snappyHexMesh step reads (its STL surfaces that cut or refine by distance, with the solids of the <surface>_<solid> patches each made in the mesh, boxes refining the cells inside, feature levels, layers, the inside point, the expansion ratio and the first layer's thickness; the inside point as the case's version takes it (OpenFOAM-12: insidePoints of one point, insidePoint, locationInMesh; OpenFOAM-8: locationInMesh); what the entry can't hold noted and left out: other geometry, a surface or box it would refuse (the others kept), a scaled surface, a surface making a faceZone or cellZone (its refinement alone kept), layer sizes other than the entry's, an expansion below 1, a patch type other than its role's (each <surface>_<solid> patch against its own), patchInfo beyond its type (inGroups), singleRegionName false, an expansionRatio that isn't a number, a name given to more than one surface or box, layers given to a surface by a <surface>_<solid> patch's name, levels per solid, surfaces and layers named by a pattern, a patch's own layer settings, outside points, an #include or $macro not followed, macros; several inside points give no entry; the dictionary isn't written: mesh.snappy with replace writes it from the entry), and the material library from the solids' materials (each model's first material whose coefficients are numbers or dictionaries of them; a model whose materials differ noted once, a material with a macro or directive among its coefficients noted and left out). What it couldn't tell (a patch without a role, a region the scripts don't mesh, a step that doesn't fit, a material or its model given by a macro, a material listed more than once) is listed in notes. case.save writes it. A system/umcfWorkflow that is a symbolic link is not written over. Also reads, from the createPatchDict each region's createPatch reads (its own when its steps run createPatch, else system/createPatchDict when its mesh does), the patches made of others (constructFrom patches) into their from, as written (a quoted source a pattern), and their type where the role wouldn't give it; a name given twice is made of both items' sources (noted when it comes again after another patch: any two may take the same faces, through a shared source, a pattern or a patch group); the patches made keep the dictionary's order among the region's patches; an item made of a face set, part of which a macro or directive gives, with a patchInfo that isn't a plain type's dictionary, other keys, a key given twice, or sources with a quote, backslash, brace or space inside or a pattern that may not compile is noted and left out (20 notes a dictionary for each region reading it, then a count).",
+    params: "replace: true to write over the case's system/umcfWorkflow (its comments and hand edits are not kept). Writes the workflow description from the case: its scripts (Allprepare, Allrun) read into the workflow, the region kinds, each patch's role and partner as its mesh and velocity condition tell, each solid's materials as its constant/<region>/transportProperties lists them (buildingMaterials), and the components the case's files switch on (a fluid's grassProperties whose grassModel isn't none and grass isn't off, a limitTemperature entry in the file a fluid's limit is read from (OpenFOAM-12: system/fvConstraints, else system/fvOptions, else constant/fvOptions; OpenFOAM-8: constant/fvOptions, else system/fvOptions), blending on in controlDict), and the settings its files have (deltaT, endTime, writeInterval, the fluids' RAS model, the temperature limit's bounds, blendingCoeffs: a macro, or fluids that differ, noted and left out), each region's grid of blocks read from the blockMeshDict its mesh reads, when that is one (all its blocks one cell each of a grid of stations along x, y and z, each span's cells and grading the same in every block; a dictionary that isn't one, with curved edges, a block over several cells, a scale, an #include or a $macro, is left out with a note; each patch whose type there isn't the one its role (or no role: patch) gives kept in the blocks' types; a region without a mesh given the patches its blocks name, without a role; the dictionary isn't written: mesh.block writes it from the blocks), each region's snappy entry read from the snappyHexMeshDict its snappyHexMesh step reads (its STL surfaces that cut or refine by distance, with the solids of the <surface>_<solid> patches each made in the mesh, boxes refining the cells inside, feature levels, layers, the inside point, the expansion ratio and the first layer's thickness; the inside point as the case's version takes it (OpenFOAM-12: insidePoints of one point, insidePoint, locationInMesh; OpenFOAM-8: locationInMesh); what the entry can't hold noted and left out: other geometry, a surface or box it would refuse (the others kept), a scaled surface, a surface making a faceZone or cellZone (its refinement alone kept), layer sizes other than the entry's, an expansion below 1, a patch type other than its role's (each <surface>_<solid> patch against its own), patchInfo beyond its type (inGroups), singleRegionName false, an expansionRatio that isn't a number, a name given to more than one surface or box, layers given to a surface by a <surface>_<solid> patch's name, levels per solid, surfaces and layers named by a pattern, a patch's own layer settings, outside points, an #include or $macro not followed, macros; several inside points give no entry; the dictionary isn't written: mesh.snappy with replace writes it from the entry), and the material library from the solids' materials (each model's first material whose coefficients are numbers or dictionaries of them; a model whose materials differ noted once, a material with a macro or directive among its coefficients noted and left out). What it couldn't tell (a patch without a role, a region the scripts don't mesh, a step that doesn't fit, a material or its model given by a macro, a material listed more than once) is listed in notes. case.save writes it. A system/umcfWorkflow that is a symbolic link is not written over. Also reads, from the createPatchDict each region's createPatch reads (its own when its steps run createPatch, else system/createPatchDict when its mesh does), the patches made of others (constructFrom patches) into their from, as written (a quoted source a pattern), and their type where the role wouldn't give it; a name given twice is made of both items' sources (noted when it comes again after another patch: any two may take the same faces, through a shared source, a pattern or a patch group); the patches made keep the dictionary's order among the region's patches; an item made of a face set, part of which a macro or directive gives, with a patchInfo that isn't a plain type's dictionary, other keys, a key given twice, or sources with a quote, backslash, brace or space inside or a pattern that may not compile is noted and left out (20 notes a dictionary for each region reading it, then a count). And each region's cell zones (zones), from the file its steps read (its topoSetDict, or OpenFOAM-8's setSet batch, read as setSet reads it), or, for a region whose steps make none, from the topoSetDict a region split from it reads: each a cellSet of boxToCell or of surfaceToCell (with the options umcfGui writes) and its cellZoneSet; a file the zones can't say whole (another action, source or option, a zone made twice, a macro or directive) is noted, and its region gets none from it.",
     enabled: needs_case,
     run: import,
     journal: true,
@@ -340,6 +340,145 @@ fn material(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
         (r, format!("{PATH}: material {material} of region {region} {done}"))
     };
     edited(s, message, &r)
+}
+
+pub(super) const ZONE: CommandSpec = CommandSpec {
+    id: "workflow.zone",
+    label: "Describe a cell zone",
+    menu: "Case/Workflow/Describe a cell zone",
+    shortcut: None,
+    params: "region: a region of system/umcfWorkflow; zone: the cell zone's name (a plain OpenFOAM word; added last when the region doesn't list it: the zones are made in their order). Its cells, one of: min and max, the corners of a box ([x, y, z] each, min not above max on any axis): the cells whose centres are in it (boxToCell); or surface, a closed surface's file in constant/triSurface (buildings.stl; .stl, .stlb, .stl.gz or .stlb.gz, without spaces, quotes or ; { } ( ) $ #), and outside, the points on the side of it that isn't the zone's ([[x, y, z], …], at least one; one may be given as [x, y, z]): the cells inside it and those it cuts (surfaceToCell, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100). A zone described already keeps what isn't given of the same kind (a box's other corner, a surface's file or its outside points); a box and a surface together are refused, unless one of them is the zone as described, which the other then replaces; a key given null isn't given. Or remove: true, which takes the zone out (a region split from the region by it is listed). The zone is written whole. A solid's material zones (its materials' names) and the air's tree zone are such zones. Edits the description only: the region's topoSetDict (or OpenFOAM-8 setSet batch) and the one a split from it reads follow once workflow.dictionaries writes them.",
+    enabled: needs_case,
+    run: zone,
+    journal: true,
+    undoable: true,
+    reads_only: false,
+};
+
+/// A point given to `workflow.zone`: `[x, y, z]`.
+fn zone_point(v: &Value, what: &str) -> Result<[f64; 3], Error> {
+    let shape = || Error::Params(format!("{}: {what} is a point, [x, y, z]", ZONE.id));
+    let a = v.as_array().filter(|a| a.len() == 3).ok_or_else(shape)?;
+    let mut out = [0.0; 3];
+    for (slot, x) in out.iter_mut().zip(a) {
+        *slot = x.as_f64().ok_or_else(shape)?;
+    }
+    Ok(out)
+}
+
+/// The outside points given to `workflow.zone`: `[[x, y, z], …]`, or one as `[x, y, z]`.
+fn zone_outside(v: &Value) -> Result<Vec<[f64; 3]>, Error> {
+    use umcf_model::topo_set::MAX_ZONES;
+    let items = v
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| Error::Params(format!("{}: outside is a list of points, [[x, y, z], …]", ZONE.id)))?;
+    if items.first().is_some_and(Value::is_number) {
+        return Ok(vec![zone_point(v, "outside")?]);
+    }
+    if items.len() > MAX_ZONES {
+        return Err(Error::Params(format!("{}: outside gives more than {MAX_ZONES} points", ZONE.id)));
+    }
+    items.iter().map(|x| zone_point(x, "each outside point")).collect()
+}
+
+/// `workflow.zone`: a region's cell zone, or taking it out.
+fn zone(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
+    use umcf_model::topo_set::{CellZone, Cells};
+    let p = Params::new(ZONE.id, p, &["region", "zone", "min", "max", "surface", "outside", "remove"])?;
+    let region = p.required_str("region")?;
+    let zone = p.required_str("zone")?;
+    let remove = p.bool("remove")?.unwrap_or(false);
+    // A cell's key given null (a client sending every key, the other kind's null): not given.
+    let val = |k: &str| p.value(k).filter(|v| !v.is_null());
+    let given: Vec<&str> = ["min", "max", "surface", "outside"].into_iter().filter(|k| val(k).is_some()).collect();
+    let o = s.opened_mut()?;
+    if remove {
+        if !given.is_empty() {
+            return Err(Error::Params(format!("{}: give the zone's cells or remove: true, not both", ZONE.id)));
+        }
+        let r = o.case.undescribe_zone(region, zone)?;
+        let mut message = format!("{PATH}: zone {zone} of region {region} taken out");
+        if !r.dangling.is_empty() {
+            message.push_str(&format!("; split by it still: {}", r.dangling.join(", ")));
+        }
+        return edited(s, message, &r);
+    }
+    // What isn't given of a zone described already is kept: the box's other corner, the
+    // surface's outside points or its file.
+    let old = o.case.description().and_then(|(d, _)| {
+        d.region(region).and_then(|r| r.zones.iter().find(|z| z.name == zone)).map(|z| z.cells.clone())
+    });
+    let mut boxed = val("min").is_some() || val("max").is_some();
+    let mut surfaced = val("surface").is_some() || val("outside").is_some();
+    // Both given, one of them the zone as described (a card filled from it, the other typed):
+    // the other replaces it.
+    if boxed && surfaced {
+        let point_is = |k: &str, now: &[f64; 3]| val(k).is_none_or(|v| zone_point(v, k).ok().as_ref() == Some(now));
+        match &old {
+            Some(Cells::Box { min, max }) if point_is("min", min) && point_is("max", max) => boxed = false,
+            Some(Cells::Surface { file, outside })
+                if val("surface").is_none_or(|v| v.as_str() == Some(file.as_str()))
+                    && val("outside").is_none_or(|v| zone_outside(v).ok().as_ref() == Some(outside)) =>
+            {
+                surfaced = false;
+            }
+            _ => {}
+        }
+    }
+    let missing = || {
+        Error::Params(format!(
+            "{}: give the zone's cells: min and max (a box), or surface and outside (a closed surface); or remove: true",
+            ZONE.id
+        ))
+    };
+    let cells = match (boxed, surfaced) {
+        (true, true) => {
+            return Err(Error::Params(format!(
+                "{}: give a box (min, max) or a surface (surface, outside), not both",
+                ZONE.id
+            )));
+        }
+        (true, false) => {
+            let (old_min, old_max) = match &old {
+                Some(Cells::Box { min, max }) => (Some(*min), Some(*max)),
+                _ => (None, None),
+            };
+            let min = match val("min") {
+                Some(v) => zone_point(v, "min")?,
+                None => old_min.ok_or_else(missing)?,
+            };
+            let max = match val("max") {
+                Some(v) => zone_point(v, "max")?,
+                None => old_max.ok_or_else(missing)?,
+            };
+            Cells::Box { min, max }
+        }
+        (false, true) => {
+            let (old_file, old_outside) = match &old {
+                Some(Cells::Surface { file, outside }) => (Some(file.clone()), Some(outside.clone())),
+                _ => (None, None),
+            };
+            let file = match val("surface").map(|_| p.str("surface")).transpose()?.flatten() {
+                Some(f) => f.to_string(),
+                None => old_file.ok_or_else(missing)?,
+            };
+            let outside = match val("outside") {
+                Some(v) => zone_outside(v)?,
+                None => old_outside.ok_or_else(|| {
+                    Error::Params(format!(
+                        "{}: give the points outside the surface too (outside: [x, y, z], or [[x, y, z], …])",
+                        ZONE.id
+                    ))
+                })?,
+            };
+            Cells::Surface { file, outside }
+        }
+        (false, false) => return Err(missing()),
+    };
+    let r = o.case.describe_zone(region, &CellZone { name: zone.to_string(), cells })?;
+    let done = if r.added { "added" } else { "changed" };
+    edited(s, format!("{PATH}: zone {zone} of region {region} {done}"), &r)
 }
 
 pub(super) const SETTINGS: CommandSpec = CommandSpec {
@@ -784,7 +923,7 @@ pub(super) const DICTIONARIES: CommandSpec = CommandSpec {
     label: "Write the dictionaries",
     menu: "Case/Workflow/Write the dictionaries",
     shortcut: None,
-    params: "region: one region (default: every region). replace: true to write over a dictionary edited by hand or not written by umcfGui (case.save keeps a backup of each). Writes, from system/umcfWorkflow and for its OpenFOAM version (the case's when it names none), each region's system/<region>/changeDictionaryDict whose steps run changeDictionary: every patch with a partner, mappedWall to it when its role is a wall's (ground, coupled, interior, bottom) and mapped (mappedPatch in OpenFOAM-8) when it is an open side's (inlet, outlet, side, top, sky), with neighbourRegion and neighbourPatch (OpenFOAM-8: sampleMode nearestPatchFace, sampleRegion, samplePatch) and a uniform offset of (0 0 0); a fluid's and a solid's patches paired by method nearest (OpenFOAM-12), a vegetation patch and its twin without; the vegetation region's canopy mapped to the air's cells (mappedInternal, offsetMode normal, distance 0; OpenFOAM-8: mappedWall, sampleMode nearestCell), the air being the fluid region its other patches are coupled to, else the radiation's lai region, else the only fluid region. Patches without a partner are left as the mesh makes them. Generated, with a checksum: one written by umcfGui and unchanged since is written over without replace. Refused, writing none: a description with problems (workflow.show lists them), a patch with a partner but no role, a partner region the description doesn't have, a canopy with a partner or with no air to map to, a region, patch or partner name that isn't a plain OpenFOAM word (they are written unquoted), a region's name that can't be a directory on every system (., .., a colon, a dot at its end, a Windows device's name), a region named that the description doesn't have, a dictionary there that doesn't load (or a directory: mend or remove it), one that is a symbolic link or the same file as another dictionary, and, without replace, one there that differs and wasn't written by umcfGui. Also writes each createPatchDict the mesh or steps read: system/<region>/createPatchDict for a region whose steps run createPatch, system/createPatchDict for the regions meshed with createPatch in constant/polyMesh (one for them all: they must make the same patches); each patch made of others (from) as { name; patchInfo { type; } constructFrom patches; patches ( … ); }, the sources as the description has them (a quoted one a pattern), its type the patch's own (type), else wall for a wall's role (ground, coupled, interior, bottom), the canopy and every solid's patch, else patch; pointSync false for OpenFOAM-8. Refused, too: a patch made by createPatch with neither a role nor a type, or in a region whose mesh and steps run no createPatch, a region running createPatch both in and after its mesh with patches to make, and regions sharing system/createPatchDict that make other patches, or make them in another order (the order is the regions' patches', which is createPatch's: a face two patches take goes to the last, and any two may take the same faces, through a shared source, a pattern or a patch group). The case's own createPatchDict that holds what the description can't (a patch it doesn't make or gives twice, one made of a face set or of sources it can't hold, patchInfo entries besides the type or other keys of an item, a key given twice in an item or its patchInfo, a value from a macro or directive (in its FoamFile header too), a patches list that can't be read whole, another entry at its top or in its FoamFile header, OpenFOAM-8's pointSync not off) is left as it is even with replace, noted with what would be lost; the others are written. With region, that region's dictionaries (and the shared createPatchDict when its mesh runs createPatch); a region whose mesh and steps run neither changeDictionary nor createPatch is refused. The outcome lists what was written, written over by hand edits, unchanged, and left as it is (left: holding what the description can't), and notes a region with coupled patches whose steps don't run changeDictionary. case.save writes them; edit.undo takes them back before case.save; after it, saving again brings back the file a save wrote over, but a dictionary a save created stays on disk (case.save removes no file): delete it by hand. A run that writes nothing adds no step to the history and leaves what can be redone (the journal keeps it).",
+    params: "region: one region (default: every region). replace: true to write over a dictionary edited by hand or not written by umcfGui (case.save keeps a backup of each). Writes, from system/umcfWorkflow and for its OpenFOAM version (the case's when it names none), each region's system/<region>/changeDictionaryDict whose steps run changeDictionary: every patch with a partner, mappedWall to it when its role is a wall's (ground, coupled, interior, bottom) and mapped (mappedPatch in OpenFOAM-8) when it is an open side's (inlet, outlet, side, top, sky), with neighbourRegion and neighbourPatch (OpenFOAM-8: sampleMode nearestPatchFace, sampleRegion, samplePatch) and a uniform offset of (0 0 0); a fluid's and a solid's patches paired by method nearest (OpenFOAM-12), a vegetation patch and its twin without; the vegetation region's canopy mapped to the air's cells (mappedInternal, offsetMode normal, distance 0; OpenFOAM-8: mappedWall, sampleMode nearestCell), the air being the fluid region its other patches are coupled to, else the radiation's lai region, else the only fluid region. Patches without a partner are left as the mesh makes them. Generated, with a checksum: one written by umcfGui and unchanged since is written over without replace. Refused, writing none: a description with problems (workflow.show lists them), a patch with a partner but no role, a partner region the description doesn't have, a canopy with a partner or with no air to map to, a region, patch or partner name that isn't a plain OpenFOAM word (they are written unquoted), a region's name that can't be a directory on every system (., .., a colon, a dot at its end, a Windows device's name), a region named that the description doesn't have, a dictionary there that doesn't load (or a directory: mend or remove it), one that is a symbolic link or the same file as another dictionary, and, without replace, one there that differs and wasn't written by umcfGui. Also writes each createPatchDict the mesh or steps read: system/<region>/createPatchDict for a region whose steps run createPatch, system/createPatchDict for the regions meshed with createPatch in constant/polyMesh (one for them all: they must make the same patches); each patch made of others (from) as { name; patchInfo { type; } constructFrom patches; patches ( … ); }, the sources as the description has them (a quoted one a pattern), its type the patch's own (type), else wall for a wall's role (ground, coupled, interior, bottom), the canopy and every solid's patch, else patch; pointSync false for OpenFOAM-8. Refused, too: a patch made by createPatch with neither a role nor a type, or in a region whose mesh and steps run no createPatch, a region running createPatch both in and after its mesh with patches to make, and regions sharing system/createPatchDict that make other patches, or make them in another order (the order is the regions' patches', which is createPatch's: a face two patches take goes to the last, and any two may take the same faces, through a shared source, a pattern or a patch group). The case's own createPatchDict that holds what the description can't (a patch it doesn't make or gives twice, one made of a face set or of sources it can't hold, patchInfo entries besides the type or other keys of an item, a key given twice in an item or its patchInfo, a value from a macro or directive (in its FoamFile header too), a patches list that can't be read whole, another entry at its top or in its FoamFile header, OpenFOAM-8's pointSync not off) is left as it is even with replace, noted with what would be lost; the others are written. Also writes the files that make each region's cell zones (zones, workflow.zone): system/<region>/topoSetDict for a region whose steps run topoSet, in OpenFOAM-8 the batch file of a region whose steps run setSet (OpenFOAM-12 has no setSet: its scripts run topoSet), and the topoSetDict a split region's topoSet -dict reads (system/<of>/topoSetDict unless the split names another), with the split's zone only (splitMeshRegions -cellZones splits off every zone the file makes; one the region's own steps read while it has other zones is refused; a split whose zone isn't known gets none); each zone a cellSet (boxToCell of its box, or surfaceToCell of its surface in constant/triSurface with its outside points, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100) and its cellZoneSet (setToCellZone), in the zones' order; a batch as setSet lines, its header as # comments. Refused, too: a split from a region the description doesn't have, a zone that isn't right (as workflow.zone says), one file read for the zones of two regions that differ, or as a batch and a topoSetDict, and one path for two files it writes (a batch named as a changeDictionaryDict) (with region, only a problem of that region, of the one it is split from or of one split from it). The case's own that makes just the zones described, in their order, counts as unchanged (not written over). Left as it is even with replace, noted: the case's own that holds what the zones can't say (another action, source or option, a cellSet not followed by its zone, a key given twice, a macro or directive, another entry at its top or in its FoamFile header, a line of a batch that isn't one of the two or holds more, a line after quit), the case's own making zones the region doesn't describe (workflow.zone describes them, or workflow.import with replace reads them all), and a file umcfGui doesn't read (too large, not text, a directory) or wouldn't read back (not directly in system/ or one of the case's regions' system/<region>/, a name starting with . or ending with ~ or .gz, or not inside the case: not written either; a leading ./ and doubled / are taken away); a split by a zone the region it is split from doesn't describe (none left, a description from before zones, a split's file the import couldn't read) is noted and its file left out, for every region reading it; a region with zones that no step or split makes is noted. With region, that region's dictionaries (and the shared createPatchDict when its mesh runs createPatch, and the topoSetDict a split from it, or the split it is, reads); a region whose mesh and steps run none of changeDictionary, createPatch, topoSet or setSet, that isn't split from another and from which no region is split, is refused. The outcome lists what was written, written over by hand edits, unchanged, and left as it is (the notes say why), and notes a region with coupled patches whose steps don't run changeDictionary. case.save writes them; edit.undo takes them back before case.save; after it, saving again brings back the file a save wrote over, but a dictionary a save created stays on disk (case.save removes no file): delete it by hand. A run that writes nothing adds no step to the history and leaves what can be redone (the journal keeps it).",
     enabled: needs_case,
     run: dictionaries,
     journal: true,
@@ -794,7 +933,7 @@ pub(super) const DICTIONARIES: CommandSpec = CommandSpec {
 
 /// `workflow.dictionaries`: the dictionaries generated from the description.
 fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
-    use umcf_model::{coupling, create_patch};
+    use umcf_model::{coupling, create_patch, topo_set};
     let p = Params::new(DICTIONARIES.id, p, &["region", "replace"])?;
     let replace = p.bool("replace")?.unwrap_or(false);
     let only = p.str("region")?.map(str::to_string);
@@ -817,12 +956,25 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             "{PATH} names no OpenFOAM version, and the case's can't be told: set version 8 or 12"
         )));
     };
+    // The topoSetDicts and setSet batches: a region's own, and the one a split from a region
+    // reads, written when the region or the split one is asked for.
+    let zone_targets = topo_set::targets(&d, version, only.as_deref())
+        .map_err(|e| Error::Failed(format!("{}: {e}: no dictionary is written", DICTIONARIES.id)))?;
     if let Some(name) = &only {
         match d.region(name) {
             None => return Err(Error::Failed(format!("region {name} isn't in {PATH}"))),
-            Some(r) if !coupling::runs(r) && !create_patch::runs(r) && !create_patch::runs_root(r) => {
+            Some(r)
+                if !coupling::runs(r)
+                    && !create_patch::runs(r)
+                    && !create_patch::runs_root(r)
+                    && !topo_set::runs(r)
+                    && !matches!(r.mesh, Some(umcf_model::workflow::MeshBuild::Split(_)))
+                    && !d.regions.iter().any(
+                        |x| matches!(&x.mesh, Some(umcf_model::workflow::MeshBuild::Split(sp)) if sp.of == *name),
+                    ) =>
+            {
                 return Err(Error::Failed(format!(
-                    "the mesh and steps of region {name} in {PATH} run neither changeDictionary nor createPatch: it has no dictionary to write"
+                    "the mesh and steps of region {name} in {PATH} run none of changeDictionary, createPatch, topoSet or setSet, nor is a region split from it: it has no dictionary to write"
                 )));
             }
             Some(_) => {}
@@ -842,13 +994,13 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
         }
         let text = coupling::dict(&d, &r.name, version)
             .map_err(|e| Error::Failed(format!("{}: {e}: no dictionary is written", DICTIONARIES.id)))?;
-        texts.push((coupling::dict_path(&r.name), text));
+        texts.push((coupling::dict_path(&r.name), text, false));
     }
     // The createPatchDicts: a region's own, and the one of every region meshed with createPatch
     // in constant/polyMesh, written when one of them is asked for.
     let targets = create_patch::targets(&d, only.as_deref())
         .map_err(|e| Error::Failed(format!("{}: {e}: no dictionary is written", DICTIONARIES.id)))?;
-    // The createPatchDicts left as they are (what they hold the description can't).
+    // The files left as they are (what they hold the description can't).
     let mut left: Vec<String> = Vec::new();
     for t in &targets {
         // The case's own holding what the description can't: never written over, even with
@@ -867,23 +1019,94 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
                 continue;
             }
         }
-        texts.push((t.path.clone(), create_patch::dict(t, version)));
+        texts.push((t.path.clone(), create_patch::dict(t, version), false));
+    }
+    let case_regions: Vec<String> = o.case.regions.iter().map(|r| r.name.clone()).collect();
+    // The case's own making just the zones described, in their order: as it is, not written over
+    // (its layout, comments and number style kept).
+    let mut as_described: Vec<String> = Vec::new();
+    // There, as the case listed it; where the listing stopped (a large case), as the disk has it.
+    let on_disk_now = |o: &crate::Opened, path: &str| match o.case.exists(path) {
+        Some(x) => x,
+        None => o.fs.is_file(path) || o.fs.is_dir(path) || o.fs.is_link(path),
+    };
+    for t in &zone_targets {
+        if topo_set::unread(&t.path, &case_regions).is_none()
+            && let Some(own) = o.case.text(&t.path)
+            && !umcf_model::blocks::untouched(&own)
+            && topo_set::read(t, &own).is_ok_and(|z| z == t.zones)
+        {
+            as_described.push(t.path.clone());
+            continue;
+        }
+        if let Some(why) = topo_set::left(t, o.case.text(&t.path).as_deref(), on_disk_now(o, &t.path), &case_regions) {
+            notes.push(format!("{}: {why}", t.path));
+            left.push(t.path.clone());
+            continue;
+        }
+        texts.push((t.path.clone(), topo_set::text(t), t.batch));
+    }
+    for (split, of, file) in
+        topo_set::unsplit(&d).iter().filter(|(a, b, _)| only.as_ref().is_none_or(|n| n == a || n == b))
+    {
+        notes.push(format!(
+            "region {split} is split from region {of} by a cell zone region {of} doesn't describe: {file} isn't written for the split (workflow.import reads the zones, or workflow.zone describes them)"
+        ));
+    }
+    for (r, zones) in topo_set::unmade(&d).iter().filter(|(r, _)| only.as_ref().is_none_or(|n| n == r)) {
+        notes.push(format!(
+            "region {r}: {} {} made by no file: its steps run neither topoSet nor setSet, and no region is split from it by {}",
+            if zones.len() == 1 { "zone" } else { "zones" },
+            zones.join(", "),
+            if zones.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    // A zone file on the path of another dictionary the description writes (a setSet batch named
+    // as a changeDictionaryDict), of any region, asked for or not: refused.
+    let generated: Vec<String> = d
+        .regions
+        .iter()
+        .filter(|r| coupling::runs(r))
+        .map(|r| coupling::dict_path(&r.name))
+        .chain(
+            create_patch::targets(&d, None)
+                .map(|t| t.into_iter().map(|t| t.path).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        )
+        .collect();
+    if let Some(t) = zone_targets.iter().find(|t| generated.contains(&t.path)) {
+        return Err(Error::Failed(format!(
+            "{} would be written as {} and as another dictionary of {PATH}: give each its own file: no dictionary is written",
+            t.path,
+            if t.batch { "a setSet batch" } else { "a topoSetDict" }
+        )));
+    }
+    // One path for two generated files (a setSet batch named as a changeDictionaryDict): refused.
+    for (i, (path, _, batch)) in texts.iter().enumerate() {
+        if let Some((_, _, other)) = texts.iter().skip(i + 1).find(|(p, _, _)| p == path) {
+            let what = |b: bool| if b { "a setSet batch" } else { "a dictionary" };
+            return Err(Error::Failed(format!(
+                "{path} would be written as {} and as {}: give each its own file: no dictionary is written",
+                what(*batch),
+                what(*other)
+            )));
+        }
     }
     let limit = o.case.options().dict_bytes;
     // What is there now: the same, one umcfGui wrote (written over), or another (by hand).
     let mut written = Vec::new();
     let mut by_hand = Vec::new();
-    let mut same = Vec::new();
-    for (path, text) in &texts {
+    let mut same = as_described;
+    for (path, text, batch) in &texts {
         if text.len() as u64 > limit {
             return Err(Error::Failed(format!(
                 "{path} would be {} bytes, more than the case reads as a dictionary ({limit}): no dictionary is written",
                 text.len()
             )));
         }
-        match o.case.dict(path) {
-            Some(doc) => {
-                let old = doc.to_string();
+        let there = if *batch { o.case.text(path) } else { o.case.dict(path).map(ToString::to_string) };
+        match there {
+            Some(old) => {
                 if old == *text {
                     same.push(path.clone());
                 } else if umcf_model::blocks::untouched(&old) {
@@ -893,9 +1116,14 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
                 }
             }
             // A file there that doesn't load (or a directory): not written over, even with replace.
-            None if o.case.exists(path) == Some(true) => {
+            None if on_disk_now(o, path) => {
+                let what = if *batch {
+                    "isn't read as a text file (too large, not UTF-8,"
+                } else {
+                    "doesn't load as a dictionary ("
+                };
                 return Err(Error::Failed(format!(
-                    "{path} is there but doesn't load as a dictionary (or is a directory): mend or remove it first: no dictionary is written"
+                    "{path} is there but {what} or a directory): mend or remove it first: no dictionary is written"
                 )));
             }
             None => written.push(path.clone()),
@@ -909,11 +1137,18 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             if by_hand.len() == 1 { "it" } else { "them" }
         )));
     }
-    for (path, text) in &texts {
+    for (path, text, batch) in &texts {
         if same.contains(path) {
             continue;
         }
-        o.case.put_dict(o.fs.as_ref(), path, text).map_err(|e| match e {
+        // A batch reads as a dictionary (lines of words and lists, `#` lines as comments), and
+        // the case holds one there as such: put as one, unless the one on disk doesn't read so.
+        let put = if *batch && o.case.dict(path).is_none() && (o.case.text(path).is_some() || on_disk_now(o, path)) {
+            o.case.put_file(o.fs.as_ref(), path, text.clone().into_bytes())
+        } else {
+            o.case.put_dict(o.fs.as_ref(), path, text)
+        };
+        put.map_err(|e| match e {
             umcf_model::Error::IsLink(_) => Error::Failed(format!(
                 "{path} is a symbolic link (to another file or nothing): it isn't written over: no dictionary is written"
             )),
@@ -924,9 +1159,14 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
         })?;
     }
     let changed: Vec<&String> = written.iter().chain(&by_hand).collect();
-    let message = if texts.is_empty() && left.is_empty() {
-        format!("no region's mesh or steps in {PATH} run changeDictionary or createPatch: no dictionary to write")
-    } else if texts.is_empty() {
+    let nothing = texts.is_empty() && same.is_empty();
+    let message = if nothing && left.is_empty() && !notes.is_empty() {
+        "nothing to write (the notes say why)".to_string()
+    } else if nothing && left.is_empty() {
+        format!(
+            "no region's mesh or steps in {PATH} run changeDictionary, createPatch, topoSet or setSet: no dictionary to write"
+        )
+    } else if nothing {
         "nothing written".to_string()
     } else if changed.is_empty() && !left.is_empty() {
         format!("the others are as {PATH} has them already, for {version}: nothing written")
@@ -942,8 +1182,9 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
         message
     } else {
         format!(
-            "{message}; {} left as it is, holding what {PATH} doesn't (see the notes)",
-            count(left.len(), "createPatchDict")
+            "{message}; {} left as {} (the notes say why)",
+            count(left.len(), "file"),
+            if left.len() == 1 { "it is" } else { "they are" }
         )
     };
     let outcome = Outcome::new(
@@ -997,6 +1238,16 @@ fn on_disk(case: &umcf_model::Case, fs: &dyn umcf_core::CaseFs) -> OnDisk {
 
 fn count(n: usize, what: &str) -> String {
     if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
+/// A cell zone as `workflow.show` gives it: `{name, min, max}` or `{name, surface, outside}`
+/// (`workflow.zone` takes the same cells, the name as `zone`).
+fn zone_json(z: &umcf_model::topo_set::CellZone) -> Value {
+    use umcf_model::topo_set::Cells;
+    match &z.cells {
+        Cells::Box { min, max } => json!({ "name": z.name, "min": min, "max": max }),
+        Cells::Surface { file, outside } => json!({ "name": z.name, "surface": file, "outside": outside }),
+    }
 }
 
 /// The description as JSON, as `workflow.show` returns it.
@@ -1056,7 +1307,8 @@ pub(crate) fn to_json(d: &Description) -> Value {
             let blocks = r.blocks.as_ref().map_or(Value::Null, super::mesh_block::grid_json);
             let mesh_box = r.mesh_box.as_ref().map_or(Value::Null, super::mesh_box::box_json);
             let snappy = r.snappy.as_ref().map_or(Value::Null, super::mesh_snappy::snappy_json);
-            json!({ "name": r.name, "kind": kind, "mesh": mesh, "blocks": blocks, "box": mesh_box, "snappy": snappy, "steps": steps, "patches": patches, "materials": materials })
+            let zones: Vec<Value> = r.zones.iter().map(zone_json).collect();
+            json!({ "name": r.name, "kind": kind, "mesh": mesh, "blocks": blocks, "box": mesh_box, "snappy": snappy, "steps": steps, "patches": patches, "materials": materials, "zones": zones })
         })
         .collect();
     json!({

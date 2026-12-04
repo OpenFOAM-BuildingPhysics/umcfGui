@@ -3560,6 +3560,51 @@ fn the_workflow_cards_fill_from_the_description() {
         form(&h).params(spec).unwrap(),
         json!({"region": "street", "material": "brick", "model": "HamstadBrick"})
     );
+    // A cell zone: the region's zones offered; a box filled in when one is chosen, and a new
+    // name clears it (the surface typed for it sent instead).
+    h.state_mut().dialog = None;
+    h.state_mut()
+        .act("workflow.zone", json!({"region": "street", "zone": "soil", "min": [0, 0, -2], "max": [10, 10, -0.1]}));
+    h.run();
+    h.run();
+    h.state_mut().invoke("workflow.zone");
+    h.run();
+    set(&mut h, "region", "street");
+    h.run();
+    assert_eq!(form(&h).options["zone"], vec!["soil".to_string()]);
+    set(&mut h, "zone", "soil");
+    h.run();
+    h.run();
+    assert_eq!(form(&h).values["min"], "0|0|-2");
+    assert_eq!(form(&h).values["max"], "10|10|-0.1");
+    assert_eq!(form(&h).values["surface"], "");
+    let spec = crate::forms::spec("workflow.zone").unwrap();
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "street", "zone": "soil", "min": [0, 0, -2], "max": [10, 10, -0.1]})
+    );
+    set(&mut h, "zone", "trees");
+    h.run();
+    // Emptied (the field shows an empty point as its separators).
+    assert_eq!(form(&h).values["min"].replace('|', ""), "");
+    set(&mut h, "surface", "trees.stl");
+    set(&mut h, "outside", "1|2|30");
+    h.run();
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "street", "zone": "trees", "surface": "trees.stl", "outside": [1, 2, 30]})
+    );
+    h.get_by_label("OK").click();
+    for _ in 0..20 {
+        h.run();
+        if !h.state().working() {
+            break;
+        }
+    }
+    assert!(h.state().dialog.is_none(), "{:?}", h.state().dialog.as_ref().map(|d| d.error.clone()));
+    let d = h.state().session().case().unwrap().description().unwrap().0;
+    let names: Vec<&str> = d.region("street").unwrap().zones.iter().map(|z| z.name.as_str()).collect();
+    assert_eq!(names, ["soil", "trees"]);
     // A component: on, unless unticked; the air's patches offered.
     h.state_mut().dialog = None;
     h.state_mut().invoke("workflow.component");

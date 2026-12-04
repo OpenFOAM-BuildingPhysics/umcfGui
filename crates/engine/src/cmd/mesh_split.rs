@@ -99,8 +99,14 @@ fn split(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             sp.dict,
             others.join(", ")
         ),
-        Some(_) => format!("; {} doesn't make the cell zone {zone}", sp.dict),
-        None => format!("; the case has no {}", sp.dict),
+        Some(_) => format!(
+            "; {} doesn't make the cell zone {zone} (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+            sp.dict, sp.of
+        ),
+        None => format!(
+            "; the case has no {} (workflow.zone describes the zone in region {}, workflow.dictionaries writes the file)",
+            sp.dict, sp.of
+        ),
     };
     // The zones offered are what can be read; the scripts need them all told.
     let unclear = if o.case.dict(&sp.dict).is_some_and(|d| zones_told(d).is_none()) {

@@ -12,6 +12,7 @@ fn region(name: &str, kind: RegionKind, patches: Vec<PatchDesc>) -> RegionDesc {
         blocks: None,
         mesh_box: None,
         snappy: None,
+        zones: Vec::new(),
     }
 }
 

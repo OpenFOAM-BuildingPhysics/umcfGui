@@ -228,6 +228,20 @@ fn written_and_read_back_it_is_the_same() {
             from: Vec::new(),
             kind: None,
         });
+        use crate::topo_set::{CellZone, Cells};
+        r.zones = vec![
+            CellZone {
+                name: "soil".into(),
+                cells: Cells::Box { min: [-1000.0, -1000.0, -10.0], max: [1000.0, 1000.0, -0.1] },
+            },
+            CellZone {
+                name: "trees".into(),
+                cells: Cells::Surface {
+                    file: "trees.stl.gz".into(),
+                    outside: vec![[1.5, 2.0, 50.0], [0.0, 0.0, 1e-7]],
+                },
+            },
+        ];
     }
     d.features = true;
     d.solver = None;
@@ -235,6 +249,28 @@ fn written_and_read_back_it_is_the_same() {
     let (back, problems) = Description::read(&Document::parse(&d.write()).unwrap());
     assert_eq!(problems, []);
     assert_eq!(back, d);
+}
+
+#[test]
+fn zones_that_dont_read_are_problems() {
+    let text = format!(
+        "{}regions {{ street {{ kind solid; zones {{ a {{ min ( 0 0 0 ); }} b {{ min ( 0 0 0 ); max ( 1 1 1 ); surface x.stl; outside ( ( 1 1 1 ) ); }} c {{ surface x.stl; }} d {{ min ( 1 1 1 ); max ( 0 0 0 ); }} e {{ surface \"sub/x.stl\"; outside ( ( 0 0 0 ) ); }} f {{ size 1; min ( 0 0 0 ); max ( 1 1 1 ); }} f {{ }} g 1; ok {{ min ( 0 0 0 ); max ( 1 1 1 ); }} }} }} }}\n",
+        header("dictionary", "umcfWorkflow")
+    );
+    let (d, problems) = Description::read(&Document::parse(&text).unwrap());
+    let said: Vec<(&str, &str)> = problems.iter().map(|p| (p.at.as_str(), p.message.as_str())).collect();
+    let at = |a: &str, what: &str| said.iter().any(|(x, m)| *x == a && m.contains(what));
+    assert!(at("regions/street/zones/a", "one corner of its box"), "{said:#?}");
+    assert!(at("regions/street/zones/b", "both a box and a surface"), "{said:#?}");
+    assert!(at("regions/street/zones/c", "no outside"), "{said:#?}");
+    assert!(at("regions/street/zones/d", "min above its max"), "{said:#?}");
+    assert!(at("regions/street/zones/e", "isn't the name of a file of constant/triSurface"), "{said:#?}");
+    assert!(at("regions/street/zones/f/size", "isn't a key of a zone"), "{said:#?}");
+    assert!(at("regions/street/zones/f", "given twice"), "{said:#?}");
+    assert!(at("regions/street/zones/g", "is a dictionary"), "{said:#?}");
+    // What reads is kept: f (its unknown key said) and ok.
+    let names: Vec<&str> = d.region("street").unwrap().zones.iter().map(|z| z.name.as_str()).collect();
+    assert_eq!(names, ["f", "ok"]);
 }
 
 #[test]
@@ -258,6 +294,7 @@ fn odd_names_come_back_as_they_were() {
                 blocks: None,
                 mesh_box: None,
                 snappy: None,
+                zones: Vec::new(),
             }],
             features: false,
             radiation: Some(Radiation {
@@ -770,6 +807,7 @@ fn a_split_mesh_is_written_and_read_back() {
                     blocks: None,
                     mesh_box: None,
                     snappy: None,
+                    zones: Vec::new(),
                 },
                 RegionDesc {
                     name: "vegetation".into(),
@@ -781,6 +819,7 @@ fn a_split_mesh_is_written_and_read_back() {
                     blocks: None,
                     mesh_box: None,
                     snappy: None,
+                    zones: Vec::new(),
                 },
             ],
             ..Description::default()

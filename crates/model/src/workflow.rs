@@ -1085,7 +1085,10 @@ impl Workflow {
         }
         match self.split_zones.iter().find(|(r, _)| r == region).map(|(_, z)| z) {
             Some(DictZones::Missing) => {
-                return Err(format!("{} isn't there: the zone {zone} can't be made", sp.dict));
+                return Err(format!(
+                    "{} isn't there: the zone {zone} can't be made (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+                    sp.dict, sp.of
+                ));
             }
             Some(DictZones::Unclear) => {
                 return Err(format!(
@@ -1095,8 +1098,8 @@ impl Workflow {
             }
             Some(DictZones::Made(made)) if !made.iter().any(|z| z == zone) => {
                 return Err(format!(
-                    "{} doesn't make the cell zone {zone}: splitMeshRegions would split nothing off; make {zone} there",
-                    sp.dict
+                    "{} doesn't make the cell zone {zone}: splitMeshRegions would split nothing off; make {zone} there (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+                    sp.dict, sp.of
                 ));
             }
             _ => {}

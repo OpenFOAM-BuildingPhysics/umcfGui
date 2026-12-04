@@ -60,6 +60,7 @@ pub mod settings;
 pub mod snappy;
 pub mod snappy_import;
 pub mod tables;
+pub mod topo_set;
 pub mod workflow;
 
 pub use controls::Controls;
@@ -610,6 +611,9 @@ pub struct Case {
     files: BTreeMap<String, Arc<Document>>,
     /// Files that are not dictionaries, as commands wrote them.
     raw: BTreeMap<String, RawFile>,
+    /// The files of the dictionaries' directories that didn't read as one (a `setSet` batch), as
+    /// the open found them ([`Case::text`]).
+    texts: BTreeMap<String, Arc<Vec<u8>>>,
     /// Paths that are the same file as a loaded one (a symlinked dictionary): path → that one.
     aliases: BTreeMap<String, String>,
     /// The number of the workflow description put whole ([`Case::put_description`], new or
@@ -744,6 +748,10 @@ impl Case {
             dirs.push(format!("constant/{r}"));
         }
         let mut files = BTreeMap::new();
+        let mut texts = BTreeMap::new();
+        // The text of the files in system/ that don't load as dictionaries (setSet batches): at
+        // most this much in all; past it, one is said not to be read.
+        let mut texts_left: u64 = options.dict_bytes.saturating_mul(4);
         let mut disk = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         let mut identities: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
@@ -802,7 +810,15 @@ impl Case {
                         disk.insert(rel.clone(), OnDisk { bytes: Arc::new(bytes), doc: Arc::clone(&doc) });
                         files.insert(rel, doc);
                     }
-                    Err(e) => notes.push(note(Severity::Warning, &rel, format!("not a dictionary, not editable: {e}"))),
+                    Err(e) => {
+                        notes.push(note(Severity::Warning, &rel, format!("not a dictionary, not editable: {e}")));
+                        if dir.starts_with("system")
+                            && let Some(rest) = texts_left.checked_sub(bytes.len() as u64)
+                        {
+                            texts_left = rest;
+                            texts.insert(rel, Arc::new(bytes));
+                        }
+                    }
                 }
             }
         }
@@ -916,6 +932,7 @@ impl Case {
             paths,
             files,
             raw: BTreeMap::new(),
+            texts,
             aliases,
             description_put: 0,
             results: Vec::new(),
@@ -1255,6 +1272,22 @@ impl Case {
             return Ok(Some(original));
         }
         Ok(fs.read(rel, MAX_FILE_BYTES)?.map(Arc::new))
+    }
+
+    /// The text of a file that isn't a dictionary, such as a `setSet` batch: as a command put it,
+    /// else as the open read it, which keeps those directly in `system/` and each region's
+    /// `system/<region>/` (up to a total size); a dictionary's as the case holds it. `None` when
+    /// the case holds no such file (not there, too large, past the total, elsewhere, or not read),
+    /// or it isn't UTF-8.
+    pub fn text(&self, rel: &str) -> Option<String> {
+        if let Some(f) = self.raw.get(rel) {
+            return String::from_utf8(f.bytes.to_vec()).ok();
+        }
+        if let Some(doc) = self.dict(rel) {
+            return Some(doc.to_string());
+        }
+        // A link to another such file: the one read.
+        self.texts.get(self.resolve(rel)).and_then(|b| String::from_utf8(b.to_vec()).ok())
     }
 
     /// The bytes [`Case::put_file`] last put at `rel` (saved or not), without reading the disk;

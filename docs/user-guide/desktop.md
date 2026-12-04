@@ -57,7 +57,7 @@ umcf-gui path/to/case --size 1440x900 --screenshot shot.png
   card starts with the air alone for OpenFOAM-12), *Add a region…* (a solid to name), *Read
   fields*,
   *Workflow description*, *Write workflow description*, *Describe a region*, *Describe a patch*,
-  *Describe a material*, *Choose settings* (its card starts with the case's settings) and
+  *Describe a material*, *Describe a cell zone*, *Choose settings* (its card starts with the case's settings) and
   *Write the scripts* and *Write the dictionaries* on *Case*, *Tree crowns* on *Geometry*, *Box mesh*, *Snappy mesh* (with
   tables of the region's [surfaces and boxes](workflow.md#snappy), the region whose
   [background](workflow.md#background) it starts from, and its boxes and inside point shown in

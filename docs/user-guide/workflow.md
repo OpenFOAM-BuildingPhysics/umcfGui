@@ -134,8 +134,9 @@ case's own scripts, read as above, without a description.
 `workflow.dictionaries` writes, from the [workflow description](#the-workflow-description) and
 for its OpenFOAM version, the dictionaries the scripts' steps read that carry only names and
 types. So far those are each region's `system/<region>/changeDictionaryDict`, for a region whose
-steps run `changeDictionary`, and the `createPatchDict`s ([below](#the-createpatchdicts)) (the
-others of [gaps](../gaps.md) row 4 follow). The `changeDictionaryDict` types the
+steps run `changeDictionary`, the `createPatchDict`s ([below](#the-createpatchdicts)) and the
+files that make the cell zones, `topoSetDict`s and OpenFOAM-8's `setSet` batches
+([below](#the-cell-zones)) (the others of [gaps](../gaps.md) row 4 follow). The `changeDictionaryDict` types the
 patches by their roles and points them at their partners, as the
 [coupling rules](../case-requirements.md#coupling-rules) say:
 
@@ -290,6 +291,104 @@ OpenFOAM-8; in OpenFOAM-12 byte for byte with the generated `createPatchDict`s, 
 generated `changeDictionaryDict`s with `method nearest` added to the air's and solids' pairs,
 after which `Allrun` gives the same fields.
 
+### The cell zones
+
+A region's cell zones are in its `zones` ([the description](#the-workflow-description)), in the
+order they are made: a solid's material zones (each material is built of the cell zone of its
+name) and the air's tree zone. Each is a box or a closed surface:
+
+```c++
+zones
+{
+    soil            { min ( -1000 -1000 -10 ); max ( 1000 1000 -0.1 ); }
+    trees           { surface air_to_vegetation.stl; outside ( ( 10 10 50 ) ); }
+}
+```
+
+A box's zone is the cells whose centres are in it (`boxToCell`, on its sides too); a surface's,
+the cells inside it and those it cuts (`surfaceToCell` with `includeCut true`, `includeInside
+true`, `includeOutside false`, `nearDistance -1` and `curvature -100`, as the reference cases
+have it), inside being the side away from the `outside` points. The surface is a file of
+`constant/triSurface`. `workflow.zone` (*Describe a cell zone*) adds one (last), changes one (what
+isn't given of the same kind is kept: a box's other corner, a surface's file or outside points;
+given a box and a surface, one of them the zone as described, the other replaces it), or takes one
+out (`remove: true`, naming a region split by it):
+
+```sh
+umcf-cli run --case path/to/case \
+  --cmd 'workflow.zone={"region":"street","zone":"soil","min":[-1000,-1000,-10],"max":[1000,1000,-0.1]}' \
+  --cmd 'workflow.zone={"region":"air","zone":"trees","surface":"air_to_vegetation.stl","outside":[10,10,50]}' \
+  --cmd 'case.save={}'
+```
+
+`workflow.dictionaries` writes the file each region's steps read for its zones, each zone a
+`cellSet` and its `cellZoneSet` (`setToCellZone`):
+
+- `system/<region>/topoSetDict` for a region whose steps run `topoSet`;
+- in OpenFOAM-8, the batch file of a region whose steps run `setSet` (`setSet "system/street/setset.batch"`),
+  a `cellSet … new boxToCell (min)(max)` line (or `surfaceToCell "<file>" (<points>) true true
+  false -1 -100`) and its `cellZoneSet … new setToCellZone …` line each, the header as `#`
+  comments (`setSet` reads what is before a `#`); OpenFOAM-12 has no `setSet`, so its scripts
+  run `topoSet` and read the region's `topoSetDict`;
+- the `topoSetDict` a [split](#split) region's `topoSet -dict` reads (`system/<of>/topoSetDict`
+  unless the split names another), with the split's zone only (`splitMeshRegions -cellZones`
+  splits off every zone the file makes): the street canyon's vegetation is the air without its
+  `trees`, the same file the air's own `topoSet` reads, as the air makes no other zone. One the
+  region's own steps read while it has other zones is refused: give the split a file of its own
+  (`mesh.split`, `dict`). A split whose zone isn't known gets none.
+
+Refused, writing none: a split from a region the description doesn't have, a zone that isn't right (a name that isn't a plain word, a box whose
+min is above its max on an axis, a surface that isn't a file of `constant/triSurface`, no
+outside point), one file read for the zones of two regions that differ, or as a batch and as
+a `topoSetDict`, and a file named as another dictionary it writes for any region, asked for or not
+(`setSet "system/street/changeDictionaryDict"`) (with `region`, only a problem of that region, of the one it is split from or of
+one split from it). Generated, written over and kept as the other dictionaries are (`replace`;
+`region`: that region's, and the file a split from it, or the split it is, reads); the case's own
+that makes just the zones described, in their order, is as described already: it isn't written
+over (its layout and comments stay), as after `workflow.import`. Left as it is,
+even with `replace`, and noted: the case's own that holds what the zones can't say (another
+action, source or option, a `cellSet` not followed by its zone, a zone made twice, a key given
+twice, a macro or directive, another entry at its top or in its `FoamFile` header, a line of a
+batch that isn't one of the two or holds more, a line after `quit`, which `setSet` doesn't run); also forms OpenFOAM-12 reads but umcfGui doesn't
+write: a source's keys outside `sourceInfo`, `cellSet` for `set`, `boxes`, a switch as `1` or
+`0`), the case's own that makes zones the region doesn't
+describe (a description written before it had zones, or one with some of them: written over, they
+would be lost; `workflow.zone` describes them, or `workflow.import` with `replace` reads them all),
+a file umcfGui doesn't read (too large, not text, a directory, unreadable, or past what the case
+keeps of such files; where the case has more files than umcfGui lists or a directory couldn't be listed, one the
+disk has), and one it
+wouldn't read back,
+which it doesn't write either (one not directly in `system/` or a region's `system/<region>/`
+of the case's regions, a name starting with `.` or ending with `~` or `.gz`,
+or a path that isn't inside the case; a leading `./` and a doubled `/`, as in
+`setSet -batch ./system/street/setset.batch`, are taken away), and another file umcfGui writes at
+that path (a `blockMeshDict` named as a split's `dict`). A split's own file making zones besides
+the split's is left too (`splitMeshRegions` would split them off). The region's own steps make
+all its zones, the one a split takes out with a file of its own too (its `setFields` may set the
+leaf area density in it); the import adds a zone it reads from a split's own file to the region.
+A zone no file makes (of a region whose steps make none, but for the zones splits from it take
+out) is noted, and so is a split by a zone the region it is split from doesn't describe (a
+description from before zones, one whose zone was taken out, or a split's file the import couldn't
+read): the file the split reads isn't written, for the region's own step either, as without the
+zone the split would fail; the other files are.
+
+The case check (`workflow.topo-set`) says when one is missing or isn't read, was written by
+umcfGui otherwise than it writes now, or is the case's own and makes the zones otherwise (a zone
+missing, not described, made of other cells, or in another order), holds what the zones can't
+say, or makes zones the region doesn't describe (a split's own file: besides the split's); one it
+wouldn't read back, or another file umcfGui writes, or one not read and not known to be there (where
+the case has more files than umcfGui lists, or a directory couldn't be listed); a zone no file makes, and a split by a zone the
+region it is split from doesn't describe. `workflow.import` reads the zones from these files
+(a batch as `setSet` reads it, to its first `quit`; in a case ported to OpenFOAM-12 without the
+`topoSetDict`, or with one that doesn't load as a dictionary, the batch its scripts still give), a region whose steps make none from the files
+the splits from it read, their zones together; a file the zones can't say whole is noted, and its region gets none.
+
+On the eight street canyons (OpenFOAM-8 and -12) and the three 3×3 cases, the zones read from
+each of the 32 files are written back as they were. On the street canyon with vegetation,
+`Allprepare` run with the generated files (OpenFOAM-8's three batches and the air's
+`topoSetDict`, which the vegetation's split reads too; OpenFOAM-12's four `topoSetDict`s) makes
+the same meshes, cell zones included, byte for byte in both versions.
+
 ## The workflow description
 
 The workflow is also kept in the case itself, as `system/umcfWorkflow`: an OpenFOAM-style
@@ -298,7 +397,7 @@ each patch with its role and partner, the radiation pre-processing and the solve
 first piece of [the common workflow](../common-workflow.md): the scripts are written from it
 (`workflow.scripts`, [above](#writing-the-scripts)), and so are the dictionaries that only carry
 names and types (`workflow.dictionaries`, [above](#writing-the-dictionaries); so far each
-region's `changeDictionaryDict` and the `createPatchDict`s).
+region's `changeDictionaryDict`, the `createPatchDict`s and the files that make the cell zones).
 
 ```c++
 version     12;
@@ -330,6 +429,11 @@ regions
         {
             soil            { model Soil; }
             brick           { model Hamstad5Brick; }
+        }
+        zones
+        {
+            soil            { min ( -1000 -1000 -10 ); max ( 1000 1000 -0.1 ); }
+            brick           { min ( -1000 -1000 -0.1 ); max ( 1000 1000 10 ); }
         }
     }
 }
@@ -363,6 +467,7 @@ settings
 | `from` | the patches `createPatch` makes the patch of, as its dictionary has them: a bare name one patch (`( defaultFaces )`), a quoted one a pattern (`( "region1_to_.*" )`), without quotes, backslashes, braces or spaces inside and a pattern OpenFOAM compiles; in the [`createPatchDict`](#the-createpatchdicts) its region's mesh or steps read. A patch another of its region is made of (by name) isn't renamed with `workflow.patch` (refused: change the `from` first) |
 | `type` | the type `createPatch` makes it of, over the one its role gives (`wall` for a plain wall without a partner, as the street canyons' `buildings`); read only with `from`; not a mapped type, which `changeDictionary` gives from the role and partner. |
 | `materials` | a solid region's materials, in the order of its `buildingMaterials`: each the name of the cell zone built of it, with its `model` (`buildingMaterialModel`); the coefficients stay in the region's `transportProperties` |
+| `zones` | the region's [cell zones](#the-cell-zones), in the order they are made: each a box (`min`, `max`) or a closed surface of `constant/triSurface` with the points outside it (`surface`, `outside`), written into the `topoSetDict` (or `setSet` batch) its steps read, and the one a split from it reads |
 | `radiation` | the region the view factors and solar ray tracing are computed on, and the one `calcLAI` runs on |
 | `settings` | the [settings](#settings) the case chose; one that isn't there is the default |
 | `components` | the [components](new-case.md#components) the regions don't tell: `grass`, `temperatureLimit`, `blending` |
@@ -385,7 +490,8 @@ listed and left without a role. Each region's [blocks](#blocks) are read from th
 `blockMeshDict` its mesh reads, when that is a grid of blocks, and its [snappy](#snappy) entry
 from the `snappyHexMeshDict` its `snappyHexMesh` step reads; the import writes nothing but the
 description. On the 3×3 test case every patch gets its role. A region
-[split](#split) from another (the street canyon's vegetation) is read with its zone.
+[split](#split) from another (the street canyon's vegetation) is read with its zone, and each
+region's [cell zones](#the-cell-zones) from the `topoSetDict` or `setSet` batch its steps read.
 
 `workflow.show` returns the description, read from the file or, when the case has none, as the
 import would write it; it also says when a file is there that doesn't load (not a dictionary, a
@@ -394,8 +500,8 @@ directory, or over the size limit), or one the open case doesn't hold (written o
 nothing: the save would write the file it points to); with `replace` it writes over the case's own, whose
 comments and hand edits are not kept (`edit.undo` brings them back). In the desktop app, both
 commands show in the results card the problems and the import's notes first, then the settings
-(version, radiation, components, solver), then the regions with their meshes, steps, patch roles (with what a patch is made of and its type) and
-materials. The case
+(version, radiation, components, solver), then the regions with their meshes, steps, patch roles (with what a patch is made of and its type),
+materials and cell zones (a box, or the inside of a surface). The case
 check reads the file against the case (`workflow.description`): what can't be read in it, regions
 and patches the case doesn't have or it leaves out, other kinds, partners that aren't there, a
 solid's materials the case doesn't list (or lists with another model), a model the solver
@@ -1230,7 +1336,7 @@ with the temperature limit.
 
 ### Editing the description
 
-Three commands change the description entry by entry, so its comments, order and layout stay
+Four commands change the description entry by entry, so its comments, order and layout stay
 (they change the description only; [`region.add`](new-case.md#adding-a-region) adds a region
 to the case itself, and describes it):
 a patch kept on one line (`west { role inlet; }`) is written on its line again, with what else
@@ -1243,6 +1349,7 @@ its comments kept.
 | `workflow.region` | `region` with `kind` (`fluid`, `solid` or `vegetation`) adds the region or gives it that kind (an empty `materials { }` goes when a solid becomes another kind); with `remove: true` it is taken out, and what still names it (coupled patches, regions meshed from its [background](#background), the radiation) is listed. A solid with materials stays one |
 | `workflow.patch` | `region`, `patch` and any of `role`, `partner` (`{"region": "street", "patch": "top"}`), `from` (`["defaultFaces"]`: names, and patterns, a name that isn't a plain word quoted for it, `"\"region.1\""` given quoted; none with a quote, backslash, brace or space inside, nor a pattern that may not compile; at most 64), `type` (not a mapped one; only with `from`, which isn't taken away while it is there) and `name`. `null` takes a role, partner, `from` or `type` away; a patch the region doesn't list is added. A new name is followed by the region's [blocks](#blocks) and the partners that named the patch (its own too, when it is coupled to itself, unless the same call sets or takes away its partner) |
 | `workflow.material` | `region` (a solid), `material` (the name of its cell zone) and `model` (its `buildingMaterialModel`, or `null`), or `remove: true` |
+| `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone is written whole, on one line; a new one goes last ([the cell zones](#the-cell-zones)) |
 
 ```sh
 umcf-cli run --case path/to/case \
@@ -1261,21 +1368,25 @@ the file is mended by hand,
 and a case without a description gets one from `workflow.import` first. An edit's outcome lists
 the problems the file still has. Each edit is one step in the history (Ctrl+Z) and the journal.
 
-In the desktop app they are *Describe a region*, *Describe a patch* and *Describe a material*
-in the *More* group of the *Case* tab, each a [form](desktop.md#forms) whose names can be typed
-or picked from those the description has (*▾*): its regions, the chosen region's patches and
-materials, the partner region's patches, the solver's material models for the case's version
+In the desktop app they are *Describe a region*, *Describe a patch*, *Describe a material* and
+*Describe a cell zone* in the *More* group of the *Case* tab, each a [form](desktop.md#forms)
+whose names can be typed or picked from those the description has (*▾*): its regions, the
+chosen region's patches, materials and cell zones, the partner region's patches, the solver's material models for the case's version
 (the patch card starts on the description's first region, the material card on its first
-solid).
+solid, the zone card on its first region with zones).
 Choosing what it describes fills in what the description says of it (a region's kind, a patch's
-role, partner, *Made of* (its `from`, apart by spaces) and type, a material's model; a name the description doesn't have keeps what was
+role, partner, *Made of* (its `from`, apart by spaces) and type, a material's model, a zone's
+box or surface and outside point (a surface with more than one outside point shows none: *Edit
+as JSON*); a name the description doesn't have keeps what was
 typed for it, and clears what another's filled in), and only what is changed from that is sent: a role, partner, *Made of*, type or model emptied is taken
-away (`null`). A region's kind is sent as chosen. After another command or an undo, what wasn't
+away (`null`). A region's kind is sent as chosen, and a zone's cells as the card holds them (the
+box and the surface both, when one was typed over the other: `workflow.zone` takes the one that is
+the zone as described for the old). After another command or an undo, what wasn't
 typed follows the description. A patch is added with a role, a partner or *Made of* (a type only with *Made of*; a patch without any
 goes through *Edit as JSON*: `"role": null`, sent as given). *Back to the form* fills the form
 again from what the JSON names, as the description has it then, with the JSON over it; a value
 a field can't hold (a name that isn't text) is kept and sent as it is, for the command to
 refuse. *Write workflow description*
 and *Write the scripts* are forms of their *replace* checkbox; *Write the dictionaries* has the
-region (left to choose: every region whose steps run `changeDictionary`, or whose mesh or steps
-run `createPatch`) and *replace*.
+region (left to choose: every region whose steps run `changeDictionary`, `topoSet` or `setSet`,
+whose mesh or steps run `createPatch`, or that is split or split from) and *replace*.

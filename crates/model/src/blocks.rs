@@ -1382,6 +1382,19 @@ pub fn stamped(about: &str, body: &str) -> String {
     )
 }
 
+/// The header line that carries the checksum of a generated file whose comments start with `#`
+/// (a `setSet` batch).
+const HASH_CHECKSUM: &str = "# checksum ";
+
+/// [`stamped`] for a file whose comments start with `#` (a `setSet` batch, which reads what is
+/// before a `#` on a line): the same header, as `#` lines, which [`untouched`] checks too.
+pub fn stamped_hash(about: &str, body: &str) -> String {
+    format!(
+        "# {GENERATED}\n# {about}\n{HASH_CHECKSUM}{:016x} (what follows, as umcfGui wrote it)\n{body}",
+        checksum(body.as_bytes())
+    )
+}
+
 /// A checksum of a grid's shape: its stations, cells and gradings, missing blocks and single
 /// faces, as the description writes them (not its patches or types).
 pub fn shape_checksum(g: &BlockGrid) -> u64 {
@@ -2379,11 +2392,16 @@ pub fn dict_state(case: &Case, r: &RegionDesc) -> Option<(String, DictState)> {
 /// Whether `text` is a file umcfGui generated and nobody changed since: its header says so,
 /// and the checksum there is that of the rest.
 pub fn untouched(text: &str) -> bool {
-    let Some(at) = text.find(CHECKSUM) else { return false };
+    untouched_by(text, CHECKSUM) || untouched_by(text, HASH_CHECKSUM)
+}
+
+/// [`untouched`] for the checksum line starting with `marker`.
+fn untouched_by(text: &str, marker: &str) -> bool {
+    let Some(at) = text.find(marker) else { return false };
     if !text.get(..at).is_some_and(|head| head.contains(GENERATED)) {
         return false;
     }
-    let rest = text.get(at + CHECKSUM.len()..).unwrap_or_default();
+    let rest = text.get(at + marker.len()..).unwrap_or_default();
     let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let given = line.split_whitespace().next().and_then(|h| u64::from_str_radix(h, 16).ok());
     given == Some(checksum(body.as_bytes()))

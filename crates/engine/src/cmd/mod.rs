@@ -32,6 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     workflow::REGION,
     workflow::PATCH,
     workflow::MATERIAL,
+    workflow::ZONE,
     workflow::SETTINGS,
     workflow::COMPONENT,
     workflow::SCRIPTS,
