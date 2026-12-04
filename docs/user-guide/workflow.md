@@ -342,10 +342,12 @@ min is above its max on an axis, a surface that isn't a file of `constant/triSur
 outside point), one file read for the zones of two regions that differ, or as a batch and as
 a `topoSetDict` (with `region`, only a problem of a file that region's steps or split read, or
 that its zones or a split from it make); and, whatever region is asked for, a zone file of any region on the path of
-another dictionary a step reads (`setSet "system/street/changeDictionaryDict"`), and two zone files
+another dictionary a step reads (`setSet "system/street/changeDictionaryDict"`, also through a
+linked directory or file), and two zone files
 that are one file through a linked directory or file (`system/air/setset.batch` and
-`system/street/setset.batch` with `system/street` a link to `air`), and a zone file it would
-write that is a link to a file not there yet (it may become another region's once written). Generated, written over and kept as the other dictionaries are (`replace`;
+`system/street/setset.batch` with `system/street` a link to `air`), and a zone file that is a
+link to a file not there yet, when it would write that one or make any new file (the link
+may come to point at another region's once written). Generated, written over and kept as the other dictionaries are (`replace`;
 `region`: that region's, and the file a split from it, or the split it is, reads); a file
 (the case's own, or umcfGui's with a comment added) that makes just the zones described, in their order, is as described already: it isn't written
 over (its layout and comments stay), as after `workflow.import`. A `topoSetDict` of a header

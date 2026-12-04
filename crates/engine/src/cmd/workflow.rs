@@ -1097,12 +1097,19 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             .unwrap_or_else(|| std::path::PathBuf::from(o.case.resolve(path)))
     };
     let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    // Whether this run makes a file not there yet (a zone file or another dictionary): a link to
+    // nothing of another region could then come to point at it.
+    let makes_new = texts.iter().any(|(p, _, _)| !on_disk_now(o, p));
     for (path, _) in &zone_files {
-        // A link to nothing, among the files this run writes or keeps (asked for, in the case's
-        // own directories): which file it would be isn't known (another region's, once written):
-        // refused. Another is left as it is, with a note.
-        let ours = zone_targets.iter().any(|t| t.path == *path) && topo_set::unread(path, &case_regions).is_none();
-        if ours && o.fs.is_link(path) && o.fs.identity(path).is_none() {
+        // A link to nothing in the case's own directories, one this run writes or keeps (asked
+        // for), or any while this run makes a new file: which file it is isn't known (another
+        // region's, once written): refused.
+        let ours = zone_targets.iter().any(|t| t.path == *path);
+        if (ours || makes_new)
+            && topo_set::unread(path, &case_regions).is_none()
+            && o.fs.is_link(path)
+            && o.fs.identity(path).is_none()
+        {
             return Err(Error::Failed(format!(
                 "{path} is a symbolic link to a file not there: it may be another region's zone file once that is written: give it its own file, or name the file it points to, in {PATH}: no dictionary is written"
             )));
@@ -1114,6 +1121,16 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             )));
         }
         files.push((file, path.clone()));
+    }
+    // A zone file that is one file with another dictionary a step reads (a changeDictionaryDict):
+    // refused as well.
+    for path in &generated {
+        let file = file_of(path);
+        if let Some(other) = files.iter().find(|(f, p)| *f == file && p != path).map(|(_, p)| p) {
+            return Err(Error::Failed(format!(
+                "{other} and {path} are one file (through a linked directory or file), read as a zone file and as another dictionary: give each its own file, in {PATH}: no dictionary is written"
+            )));
+        }
     }
     // One path for two generated files (a setSet batch named as a changeDictionaryDict): refused.
     for (i, (path, _, batch)) in texts.iter().enumerate() {

@@ -5772,9 +5772,48 @@ fn zone_files_that_are_one_file_through_a_link_are_refused() {
     std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
     std::os::unix::fs::symlink("../air/zones.batch", dir.join("system/street/zones.batch")).unwrap();
     s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
-    let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
+    // Asked for all regions, or only for air, whose new batch the link would come to point at.
+    for params in [json!({}), json!({"region": "air"})] {
+        let e = s.execute("workflow.dictionaries", &params).unwrap_err().to_string();
+        assert!(e.contains("system/street/zones.batch is a symbolic link to a file not there"), "{e}");
+        assert!(!dir.join("system/air/zones.batch").exists());
+    }
+    // Or one pointing at a dictionary air's changeDictionary step would make, asked for air.
+    std::fs::remove_file(dir.join("system/street/zones.batch")).unwrap();
+    let _ = std::fs::remove_file(dir.join("system/air/changeDictionaryDict"));
+    std::os::unix::fs::symlink("../air/changeDictionaryDict", dir.join("system/street/zones.batch")).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = match r.name.as_str() {
+            "air" => vec![RegionStep::ChangeDictionary],
+            "street" => vec![RegionStep::Sets { setset_batch: Some("system/street/zones.batch".into()) }],
+            _ => continue,
+        };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap_err().to_string();
     assert!(e.contains("system/street/zones.batch is a symbolic link to a file not there"), "{e}");
-    assert!(!dir.join("system/air/zones.batch").exists());
+    assert!(!dir.join("system/air/changeDictionaryDict").exists());
+    // A zone file that is, through the linked directory, another dictionary a step reads.
+    std::fs::remove_file(dir.join("system/street/zones.batch")).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = match r.name.as_str() {
+            "air" => vec![RegionStep::ChangeDictionary],
+            "street" => vec![RegionStep::Sets { setset_batch: Some("system/linked/changeDictionaryDict".into()) }],
+            _ => continue,
+        };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    for params in [json!({}), json!({"region": "street"})] {
+        let e = s.execute("workflow.dictionaries", &params).unwrap_err().to_string();
+        assert!(
+            e.contains("system/linked/changeDictionaryDict and system/air/changeDictionaryDict are one file"),
+            "{e}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
