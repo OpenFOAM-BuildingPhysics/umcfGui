@@ -507,6 +507,40 @@ impl Case {
             )));
         }
         let there = once(doc, &["regions", region, "zones", &zone.name])?;
+        // The entry is written whole: what it holds besides min, max, surface and outside (another
+        // key, a macro, a directive, a value without a key) would be lost: refused, named.
+        if let Some(e) = doc.get(&["regions", region, "zones", &zone.name]) {
+            let mut other: Vec<String> = Vec::new();
+            match e.dict() {
+                Some(old) => {
+                    for item in &old.items {
+                        match item {
+                            umcf_foam_dict::Item::Entry(x)
+                                if ["min", "max", "surface", "outside"].contains(&x.key()) => {}
+                            umcf_foam_dict::Item::Entry(x) => other.push(format!("`{}`", x.key())),
+                            umcf_foam_dict::Item::Directive { name, .. } | umcf_foam_dict::Item::Macro { name, .. } => {
+                                other.push(format!("`{}`", name.text))
+                            }
+                            umcf_foam_dict::Item::Value(_) => other.push("a value without a key".into()),
+                        }
+                    }
+                }
+                // Not a dictionary: a macro or directive standing for one is lost too.
+                None => {
+                    if let Some(n) = e.value.iter().map(Node::compact).find(|t| t.contains(['$', '#'])) {
+                        other.push(format!("`{n}`"));
+                    }
+                }
+            }
+            if !other.is_empty() {
+                let last = other.pop().unwrap_or_default();
+                let what = if other.is_empty() { last } else { format!("{} and {last}", other.join(", ")) };
+                return Err(refuse(format!(
+                    "zone {} of region {region} holds {what}, which the edit would lose: mend it in {PATH} by hand",
+                    zone.name
+                )));
+            }
+        }
         // A new one past the most a region describes: refused (the description wouldn't read).
         let count = doc.get(&["regions", region, "zones"]).and_then(|e| e.dict()).map_or(0, |z| z.entries().count());
         if !there && count >= crate::topo_set::MAX_ZONES {

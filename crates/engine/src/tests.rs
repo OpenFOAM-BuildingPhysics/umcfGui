@@ -5755,7 +5755,7 @@ fn a_batch_named_as_another_dictionary_is_refused() {
     s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
     let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
     assert!(
-        e.contains("system/street/changeDictionaryDict would be written as a setSet batch and as another dictionary"),
+        e.contains("system/street/changeDictionaryDict is read as a setSet batch and as another dictionary"),
         "{e}"
     );
     // Another region's dictionary, that region not asked for: refused too.
@@ -5770,10 +5770,10 @@ fn a_batch_named_as_another_dictionary_is_refused() {
     std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
     s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
     let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
-    assert!(e.contains("system/air/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    assert!(e.contains("system/air/changeDictionaryDict is read as a setSet batch"), "{e}");
     // Asked for the region whose dictionary it is, not the one whose batch it is: refused too.
     let e = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap_err().to_string();
-    assert!(e.contains("system/air/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    assert!(e.contains("system/air/changeDictionaryDict is read as a setSet batch"), "{e}");
     // Air's createPatchDict, air having a createPatch problem of its own: the path is the
     // steps', refused still when street is asked for.
     let (mut d, _) = s.case().unwrap().description().unwrap();
@@ -5790,7 +5790,7 @@ fn a_batch_named_as_another_dictionary_is_refused() {
         .unwrap();
     s.execute("workflow.patch", &json!({"region": "air", "patch": "newp", "from": ["foo"]})).unwrap();
     let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
-    assert!(e.contains("system/air/createPatchDict would be written as a setSet batch"), "{e}");
+    assert!(e.contains("system/air/createPatchDict is read as a setSet batch"), "{e}");
     // In a region the case doesn't list yet (not read back): refused all the same.
     let (mut d, _) = s.case().unwrap().description().unwrap();
     for r in &mut d.regions {
@@ -5813,7 +5813,25 @@ fn a_batch_named_as_another_dictionary_is_refused() {
     std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
     s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
     let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
-    assert!(e.contains("system/other/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    assert!(e.contains("system/other/changeDictionaryDict is read as a setSet batch"), "{e}");
+    // A split's file left out (its zone not described) on a changeDictionaryDict's path: refused
+    // too, with replace (the generated dictionary would go over the case's file).
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    d.regions.retain(|r| r.name != "other");
+    for r in &mut d.regions {
+        r.steps = if r.name == "air" { vec![RegionStep::ChangeDictionary] } else { Vec::new() };
+        if r.name == "vegetation" {
+            r.mesh = Some(umcf_model::workflow::MeshBuild::Split(umcf_model::workflow::Split {
+                of: "air".into(),
+                zone: Some("trees".into()),
+                dict: "system/air/changeDictionaryDict".into(),
+            }));
+        }
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap_err().to_string();
+    assert!(e.contains("system/air/changeDictionaryDict is read as a topoSetDict"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5875,5 +5893,37 @@ fn a_zone_file_is_written_whatever_another_region_s_create_patch_problem() {
     let out = s.execute("workflow.dictionaries", &json!({"region": "street", "replace": true})).unwrap();
     assert_eq!(out.data["left"], json!([]), "{}", out.data);
     assert_eq!(out.data["replaced"], json!(["system/street/topoSetDict"]), "{}", out.data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_zone_holding_another_key_isnt_edited_over_it() {
+    // Review: the zone's entry is written whole, so a key it doesn't hold was lost.
+    use umcf_model::topo_set::{CellZone, Cells};
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-zone-key", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 12)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    d.regions.iter_mut().find(|r| r.name == "street").unwrap().zones =
+        vec![CellZone { name: "soil".into(), cells: Cells::Box { min: [0.0; 3], max: [1.0; 3] } }];
+    let text = d.write();
+    let with = text.replacen("max (", "note keep; max (", 1);
+    assert_ne!(with, text);
+    std::fs::write(dir.join("system/umcfWorkflow"), &with).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s
+        .execute("workflow.zone", &json!({"region": "street", "zone": "soil", "max": [2, 2, 2]}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("zone soil of region street holds `note`, which the edit would lose"), "{e}");
+    // A macro inside it: the same.
+    std::fs::write(dir.join("system/umcfWorkflow"), text.replacen("max (", "$keep; max (", 1)).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s
+        .execute("workflow.zone", &json!({"region": "street", "zone": "soil", "max": [2, 2, 2]}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("holds `$keep`, which the edit would lose"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -347,7 +347,7 @@ pub(super) const ZONE: CommandSpec = CommandSpec {
     label: "Describe a cell zone",
     menu: "Case/Workflow/Describe a cell zone",
     shortcut: None,
-    params: "region: a region of system/umcfWorkflow; zone: the cell zone's name (a plain OpenFOAM word; added last when the region doesn't list it: the zones are made in their order). Its cells, one of: min and max, the corners of a box ([x, y, z] each, min not above max on any axis): the cells whose centres are in it (boxToCell); or surface, a closed surface's file in constant/triSurface (buildings.stl; .stl, .stlb, .stl.gz or .stlb.gz, without spaces, quotes or ; { } ( ) $ #), and outside, the points on the side of it that isn't the zone's ([[x, y, z], …], at least one; one may be given as [x, y, z]): the cells inside it and those it cuts (surfaceToCell, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100). A zone described already keeps what isn't given of the same kind (a box's other corner, a surface's file or its outside points); a box and a surface together are refused, unless one of them is the zone as described, which the other then replaces; a key given null isn't given. Or remove: true, which takes the zone out (a region split from the region by it is listed). The zone's entry is written whole, on one line (a comment inside it isn't kept). A solid's material zones (its materials' names) and the air's tree zone are such zones. Edits the description only: the region's topoSetDict (or OpenFOAM-8 setSet batch) and the one a split from it reads follow once workflow.dictionaries writes them.",
+    params: "region: a region of system/umcfWorkflow; zone: the cell zone's name (a plain OpenFOAM word; added last when the region doesn't list it: the zones are made in their order). Its cells, one of: min and max, the corners of a box ([x, y, z] each, min not above max on any axis): the cells whose centres are in it (boxToCell); or surface, a closed surface's file in constant/triSurface (buildings.stl; .stl, .stlb, .stl.gz or .stlb.gz, without spaces, quotes or ; { } ( ) $ #), and outside, the points on the side of it that isn't the zone's ([[x, y, z], …], at least one; one may be given as [x, y, z]): the cells inside it and those it cuts (surfaceToCell, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100). A zone described already keeps what isn't given of the same kind (a box's other corner, a surface's file or its outside points); a box and a surface together are refused, unless one of them is the zone as described, which the other then replaces; a key given null isn't given. Or remove: true, which takes the zone out (a region split from the region by it is listed). The zone's entry is written whole, on one line (a comment inside it isn't kept; one holding another key than min, max, surface and outside, or a macro, directive or keyless value, is refused). A solid's material zones (its materials' names) and the air's tree zone are such zones. Edits the description only: the region's topoSetDict (or OpenFOAM-8 setSet batch) and the one a split from it reads follow once workflow.dictionaries writes them.",
     enabled: needs_case,
     run: zone,
     journal: true,
@@ -1071,21 +1071,13 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
     // as a changeDictionaryDict), of any region, asked for or not: refused. The other
     // dictionaries' paths are the steps' ([`topo_set::other_dictionaries`]).
     let generated = topo_set::other_dictionaries(&d);
-    // The zone files that could be written: each region's steps', and each split's with a zone,
-    // but those left out for a zone not described ([`topo_set::unsplit`]; their split is refused
-    // by the scripts anyway). Two tools would read one file, whether umcfGui reads it back or not.
-    let unsplit: Vec<String> = topo_set::unsplit(&d).into_iter().map(|(_, _, f)| f).collect();
-    let zone_files = d.regions.iter().flat_map(|r| {
-        let split = match &r.mesh {
-            Some(MeshBuild::Split(sp)) if sp.zone.is_some() => Some((topo_set::in_case(&sp.dict), false)),
-            _ => None,
-        };
-        topo_set::step_files(r, version).into_iter().chain(split)
-    });
+    // Every zone file the steps and splits read, one left out for a zone not described too:
+    // two tools would read one file, whether umcfGui writes it or reads it back or not.
+    let zone_files = topo_set::zone_files(&d, version);
     for (path, batch) in zone_files {
-        if generated.contains(&path) && !unsplit.contains(&path) {
+        if generated.contains(&path) {
             return Err(Error::Failed(format!(
-                "{path} would be written as {} and as another dictionary of {PATH}: give each its own file: no dictionary is written",
+                "{path} is read as {} and as another dictionary of {PATH}: give each its own file: no dictionary is written",
                 if batch { "a setSet batch" } else { "a topoSetDict" }
             )));
         }
@@ -1163,6 +1155,9 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             )),
             umcf_model::Error::IsDict(_) => Error::Failed(format!(
                 "{path} is the same file as another of the case's dictionaries: it isn't written over: no dictionary is written"
+            )),
+            umcf_model::Error::SameFile { other, .. } => Error::Failed(format!(
+                "{path} is the same file as {other} (through a linked directory or file), written already this session: name one file once in {PATH}: no dictionary is written"
             )),
             e => e.into(),
         })?;

@@ -3654,6 +3654,29 @@ fn the_workflow_cards_fill_from_the_description() {
     h.run();
     h.run();
     assert_eq!(form(&h).params(spec).unwrap()["outside"], json!([[7.0, 7.0, 7.0], [8.0, 8.0, 8.0]]));
+    // A point typed, then a zone of several chosen: its list goes, not the point.
+    set(&mut h, "outside", "5|5|5");
+    set(&mut h, "zone", "trees");
+    h.run();
+    h.run();
+    set(&mut h, "zone", "bushes");
+    h.run();
+    h.run();
+    assert_eq!(form(&h).params(spec).unwrap()["outside"], json!([[7.0, 7.0, 7.0], [8.0, 8.0, 8.0]]));
+    // A zone of one point shown, then given several by another command: the list goes.
+    h.state_mut()
+        .act("workflow.zone", json!({"region": "street", "zone": "one", "surface": "one.stl", "outside": [1, 1, 1]}));
+    h.run();
+    h.run();
+    set(&mut h, "zone", "one");
+    h.run();
+    h.run();
+    assert_eq!(form(&h).values["outside"], "1|1|1");
+    h.state_mut().act("workflow.zone", json!({"region": "street", "zone": "one", "outside": [[1, 1, 1], [2, 2, 2]]}));
+    for _ in 0..4 {
+        h.run();
+    }
+    assert_eq!(form(&h).params(spec).unwrap()["outside"], json!([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]));
     // Edited, then a box chosen: no points go with it.
     h.state_mut()
         .dialog

@@ -228,6 +228,11 @@ fn held(id: &str, d: Option<&Description>, region: &str, f: &mut FormState, chos
             if chosen || f.extra.get("outside") == f.filled_extra.get("outside") {
                 f.extra.insert("outside".into(), v.clone());
                 f.filled_extra.insert("outside".into(), v);
+                // The field (one point) would go over the list: emptied, chosen or not typed in.
+                if chosen || f.values.get("outside") == f.initial.get("outside") {
+                    f.values.insert("outside", String::new());
+                    f.initial.insert("outside", String::new());
+                }
             }
         }
         None => {

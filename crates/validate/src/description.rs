@@ -194,15 +194,14 @@ fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
     let case_regions: Vec<String> = case.regions.iter().map(|r| r.name.clone()).collect();
     // A zone file on the path of another dictionary the description writes.
     let generated = ts::other_dictionaries(d);
-    for t in targets.iter().filter(|t| generated.contains(&t.path)) {
+    for (path, batch) in ts::zone_files(d, version).into_iter().filter(|(p, _)| generated.contains(p)) {
         out.push(Diagnostic::new(
             Level::Warning,
             TOPO,
-            &t.path,
+            &path,
             format!(
-                "{} reads it for the zones of region {}, and workflow.dictionaries writes another dictionary there: give each its own file",
-                if t.batch { "setSet" } else { "topoSet" },
-                t.owner
+                "{} reads it for cell zones, and another step reads it as its dictionary, which workflow.dictionaries writes: give each its own file (workflow.dictionaries refuses until then)",
+                if batch { "setSet" } else { "topoSet" }
             ),
         ));
     }

@@ -83,6 +83,13 @@ pub enum Error {
     BadFile(String),
     #[error("{0} is one of the case's dictionaries: it is edited entry by entry, not replaced")]
     IsDict(String),
+    /// A file put by a command under another path that names the same file (through a linked
+    /// directory or file), put or saved already this session: two entries for one file would save
+    /// one over the other. Known for the files the open listed (a new file's two paths aren't
+    /// told apart; the save then stops at the second as changed on disk); one saved stays known
+    /// for the session, an undo too.
+    #[error("{path} is the same file as {other}, put already: put it as {other}")]
+    SameFile { path: String, other: String },
     #[error("{0} is a symbolic link: writing it would write the file it points to")]
     IsLink(String),
     #[error("{0} is there already: give replace to write over it")]
@@ -1326,19 +1333,34 @@ impl Case {
     /// Sets the bytes of a file that is not a dictionary; [`Case::save`] writes it. A change to
     /// a file the case doesn't hold yet is based on its text as the open kept it ([`Case::text`]),
     /// else on what is on disk at `rel` now (what [`Case::file`] returned); the save refuses if
-    /// that changed in the meantime. At most [`MAX_FILE_BYTES`].
+    /// that changed in the meantime. At most [`MAX_FILE_BYTES`]. Refused ([`Error::SameFile`])
+    /// under a second path naming a file put or saved already this session.
     pub fn put_file(&mut self, fs: &dyn CaseFs, rel: &str, bytes: Vec<u8>) -> Result<()> {
         self.puttable(rel)?;
         // A whole new file, not an edit of the one there: a link (to a field, another surface,
         // nothing) would carry it to another file.
         unlinked(fs, rel)?;
+        // Put or saved this session under another path naming the same file: refused (one
+        // entry per file, or the save would write one over the other).
+        let key = self.resolve(rel);
+        let other = |k: &String| k != rel && self.resolve(k) == key;
+        let found = self
+            .raw
+            .keys()
+            .find(|k| other(k))
+            .cloned()
+            .or_else(|| lock(&self.disk).raw.keys().find(|k| other(k)).cloned());
+        if let Some(other) = found {
+            return Err(Error::SameFile { path: rel.to_string(), other });
+        }
         // Based on the file as the case read it, where it kept its text (what a command decided
         // from): one changed on disk since is a conflict when the case is saved, not written over.
         let base = match self.raw.get(rel) {
             Some(f) => f.base,
             None => match self.saved_over(rel) {
                 Some((_, f)) => Some(f),
-                None => match self.texts.get(rel) {
+                // Through a linked directory too: the text kept under the path the case names it by.
+                None => match self.texts.get(self.resolve(rel)) {
                     Some(b) => Some(fingerprint(b)),
                     None => fs.read(rel, MAX_FILE_BYTES)?.map(|b| fingerprint(&b)),
                 },

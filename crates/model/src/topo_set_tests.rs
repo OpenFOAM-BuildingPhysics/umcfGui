@@ -427,3 +427,30 @@ fn a_file_shared_by_splits_of_several_regions_concerns_each() {
     assert!(targets(&d, OfVersion::V12, Some("a")).unwrap_err().contains("zone bad"));
     assert!(targets(&d, OfVersion::V12, Some("b")).is_ok());
 }
+
+#[test]
+fn a_shared_file_with_an_undescribed_split_zone_is_left_for_every_owner() {
+    // Review: splits from a and b share a file, b not describing the zone: left out for both
+    // (written with a's zone alone, b's split would take nothing off), and said.
+    let split = |of: &str| {
+        Some(MeshBuild::Split(Split {
+            of: of.into(),
+            zone: Some("z".into()),
+            dict: "system/shared/topoSetDict".into(),
+        }))
+    };
+    let d = Description {
+        regions: vec![
+            region("a", RegionKind::Fluid, Some(MeshBuild::Block), vec![], vec![boxed("z", [0.0; 3], [1.0; 3])]),
+            region("b", RegionKind::Fluid, Some(MeshBuild::Block), vec![], vec![boxed("other", [0.0; 3], [1.0; 3])]),
+            region("s1", RegionKind::Vegetation, split("a"), vec![], vec![]),
+            region("s2", RegionKind::Vegetation, split("b"), vec![], vec![]),
+        ],
+        ..Description::default()
+    };
+    for only in [None, Some("a"), Some("s1"), Some("b")] {
+        let t = targets(&d, OfVersion::V12, only).unwrap();
+        assert!(t.iter().all(|t| t.path != "system/shared/topoSetDict"), "{only:?}");
+    }
+    assert_eq!(unsplit(&d), [("s2".to_string(), "b".to_string(), "system/shared/topoSetDict".to_string())]);
+}

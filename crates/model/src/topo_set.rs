@@ -353,6 +353,25 @@ pub fn other_dictionaries(d: &Description) -> Vec<String> {
     out
 }
 
+/// Every file the description's steps and splits read for zones, whether or not it is written
+/// (a split's left out for a zone not described too): `(path, batch)`, each once. One on the
+/// path of another dictionary ([`other_dictionaries`]) would be read by two tools.
+pub fn zone_files(d: &Description, version: OfVersion) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for r in &d.regions {
+        let split = match &r.mesh {
+            Some(MeshBuild::Split(sp)) if sp.zone.is_some() => Some((in_case(&sp.dict), false)),
+            _ => None,
+        };
+        for f in step_files(r, version).into_iter().chain(split) {
+            if !out.iter().any(|(p, _)| *p == f.0) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
 /// The regions whose own steps read `file` (in `version`'s scripts): those an [`unsplit`] file
 /// is left out for too.
 pub fn readers(d: &Description, version: OfVersion, file: &str) -> Vec<String> {
