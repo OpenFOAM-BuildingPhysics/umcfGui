@@ -37,7 +37,7 @@ fn compare(dir: &str) -> usize {
         let text = topo_set::text(t);
         assert!(umcf_model::blocks::untouched(&text), "{dir}: {}", t.path);
         let back = topo_set::read(t, &text).unwrap_or_else(|e| panic!("{dir}: {}: generated: {e}", t.path));
-        assert_eq!(back, t.zones, "{dir}: {}", t.path);
+        assert_eq!(back, *t.zones, "{dir}: {}", t.path);
         eprintln!(
             "{dir}: {}: {} zones as the case's ({})",
             t.path,

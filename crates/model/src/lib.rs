@@ -812,7 +812,9 @@ impl Case {
                     }
                     Err(e) => {
                         notes.push(note(Severity::Warning, &rel, format!("not a dictionary, not editable: {e}")));
+                        // Text only (Case::text gives no other): a binary file doesn't use the budget.
                         if dir.starts_with("system")
+                            && std::str::from_utf8(&bytes).is_ok()
                             && let Some(rest) = texts_left.checked_sub(bytes.len() as u64)
                         {
                             texts_left = rest;
@@ -1065,6 +1067,9 @@ impl Case {
         // go to the workflow, which writes no split for a dictionary that makes others too.
         for m in &mut wf.meshes {
             let workflow::MeshBuild::Split(sp) = &mut m.build else { continue };
+            if self.dict(&sp.dict).is_some_and(|d| blocks::untouched(&d.to_string())) {
+                wf.split_generated.push(m.region.clone());
+            }
             match self.dict(&sp.dict).map(workflow::zones_told) {
                 Some(Some(made)) => {
                     if !sp.zone.as_ref().is_some_and(|z| made.contains(z)) {
@@ -1319,19 +1324,24 @@ impl Case {
     }
 
     /// Sets the bytes of a file that is not a dictionary; [`Case::save`] writes it. A change to
-    /// a file the case doesn't hold yet is based on what is on disk at `rel` now (what
-    /// [`Case::file`] returned); the save refuses if that changed in the meantime. At most
-    /// [`MAX_FILE_BYTES`].
+    /// a file the case doesn't hold yet is based on its text as the open kept it ([`Case::text`]),
+    /// else on what is on disk at `rel` now (what [`Case::file`] returned); the save refuses if
+    /// that changed in the meantime. At most [`MAX_FILE_BYTES`].
     pub fn put_file(&mut self, fs: &dyn CaseFs, rel: &str, bytes: Vec<u8>) -> Result<()> {
         self.puttable(rel)?;
         // A whole new file, not an edit of the one there: a link (to a field, another surface,
         // nothing) would carry it to another file.
         unlinked(fs, rel)?;
+        // Based on the file as the case read it, where it kept its text (what a command decided
+        // from): one changed on disk since is a conflict when the case is saved, not written over.
         let base = match self.raw.get(rel) {
             Some(f) => f.base,
             None => match self.saved_over(rel) {
                 Some((_, f)) => Some(f),
-                None => fs.read(rel, MAX_FILE_BYTES)?.map(|b| fingerprint(&b)),
+                None => match self.texts.get(rel) {
+                    Some(b) => Some(fingerprint(b)),
+                    None => fs.read(rel, MAX_FILE_BYTES)?.map(|b| fingerprint(&b)),
+                },
             },
         };
         self.put_based(rel, bytes, base)?;

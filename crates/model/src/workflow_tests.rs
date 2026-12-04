@@ -471,6 +471,18 @@ fn a_split_whose_clean_up_would_remove_a_region_is_refused() {
     ] {
         refused(with(&|wf, _| wf.split_zones.push(("vegetation".into(), zones.clone()))), says);
     }
+    // Other zones only: the case's own mended by hand; umcfGui's written again from the zones.
+    refused(
+        with(&|wf, _| wf.split_zones.push(("vegetation".into(), DictZones::Made(vec!["bushes".into()])))),
+        "make only trees there by hand",
+    );
+    refused(
+        with(&|wf, _| {
+            wf.split_zones.push(("vegetation".into(), DictZones::Made(vec!["bushes".into()])));
+            wf.split_generated.push("vegetation".into());
+        }),
+        "workflow.dictionaries writes it again",
+    );
     assert!(with(&|wf, _| wf.split_zones.push(("vegetation".into(), DictZones::Made(vec!["trees".into()])))).is_ok());
     // A region named as splitMeshRegions names the parts outside the zone.
     refused(with(&|wf, _| wf.case_regions.push("region2".into())), "region named region2");

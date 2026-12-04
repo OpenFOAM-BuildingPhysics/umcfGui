@@ -3605,6 +3605,72 @@ fn the_workflow_cards_fill_from_the_description() {
     let d = h.state().session().case().unwrap().description().unwrap().0;
     let names: Vec<&str> = d.region("street").unwrap().zones.iter().map(|z| z.name.as_str()).collect();
     assert_eq!(names, ["soil", "trees"]);
+    // Two outside points, which the field can't show: held as the form's JSON, so Edit as JSON
+    // shows them and OK keeps them; another zone chosen, they go.
+    h.state_mut()
+        .act("workflow.zone", json!({"region": "street", "zone": "trees", "outside": [[1, 2, 30], [4, 5, 60]]}));
+    h.run();
+    h.run();
+    h.state_mut().dialog = None;
+    h.state_mut().invoke("workflow.zone");
+    h.run();
+    set(&mut h, "region", "street");
+    h.run();
+    set(&mut h, "zone", "trees");
+    h.run();
+    h.run();
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "street", "zone": "trees", "surface": "trees.stl", "outside": [[1.0, 2.0, 30.0], [4.0, 5.0, 60.0]]})
+    );
+    set(&mut h, "zone", "soil");
+    h.run();
+    h.run();
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "street", "zone": "soil", "min": [0, 0, -2], "max": [10, 10, -0.1]})
+    );
+    // Points changed through Edit as JSON for one zone don't go with another zone chosen: its
+    // own are filled in.
+    h.state_mut().act(
+        "workflow.zone",
+        json!({"region": "street", "zone": "bushes", "surface": "bushes.stl", "outside": [[7, 7, 7], [8, 8, 8]]}),
+    );
+    h.run();
+    h.run();
+    set(&mut h, "zone", "trees");
+    h.run();
+    h.run();
+    h.state_mut()
+        .dialog
+        .as_mut()
+        .unwrap()
+        .form
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("outside".into(), json!([[9, 9, 9], [6, 6, 6]]));
+    set(&mut h, "zone", "bushes");
+    h.run();
+    h.run();
+    assert_eq!(form(&h).params(spec).unwrap()["outside"], json!([[7.0, 7.0, 7.0], [8.0, 8.0, 8.0]]));
+    // Edited, then a box chosen: no points go with it.
+    h.state_mut()
+        .dialog
+        .as_mut()
+        .unwrap()
+        .form
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("outside".into(), json!([[9, 9, 9], [6, 6, 6]]));
+    set(&mut h, "zone", "soil");
+    h.run();
+    h.run();
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "street", "zone": "soil", "min": [0, 0, -2], "max": [10, 10, -0.1]})
+    );
     // A component: on, unless unticked; the air's patches offered.
     h.state_mut().dialog = None;
     h.state_mut().invoke("workflow.component");

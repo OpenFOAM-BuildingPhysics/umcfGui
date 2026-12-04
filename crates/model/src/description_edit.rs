@@ -507,6 +507,13 @@ impl Case {
             )));
         }
         let there = once(doc, &["regions", region, "zones", &zone.name])?;
+        // A new one past the most a region describes: refused (the description wouldn't read).
+        let count = doc.get(&["regions", region, "zones"]).and_then(|e| e.dict()).map_or(0, |z| z.entries().count());
+        if !there && count >= crate::topo_set::MAX_ZONES {
+            return Err(refuse(format!(
+                "region {region} describes {count} zones, the most it may: take one out first (workflow.zone with remove)"
+            )));
+        }
         self.set_inline(PATH, &["regions", region, "zones", &zone.name], &zone.body())?;
         Ok(EditReport { added: !there, ..EditReport::default() })
     }

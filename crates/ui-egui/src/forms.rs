@@ -1496,6 +1496,10 @@ pub struct FormState {
     /// The keys the form has no field for as it was filled (the case's settings): with
     /// `changed_only`, only those changed since are sent.
     pub(crate) initial_extra: Map<String, Value>,
+    /// What a card filled in from the description that its fields can't show (a zone's outside
+    /// points, more than one), held in `extra` for *Edit as JSON* and sending: taken out again
+    /// when another is chosen, unless changed since.
+    pub(crate) filled_extra: Map<String, Value>,
 }
 
 fn as_text(v: &Value) -> String {

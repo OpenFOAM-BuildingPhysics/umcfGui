@@ -42,6 +42,10 @@ use crate::workflow::{MeshBuild, RegionStep};
 /// Where the surfaces a zone is cut by are, relative to the case.
 pub const SURFACE_DIR: &str = "constant/triSurface";
 
+/// Why a `topoSetDict` holding a header alone doesn't read: topoSet stops on it. Nothing else
+/// is in it, so `workflow.dictionaries` with `replace` writes it ([`left`] doesn't leave it).
+pub const NO_ACTIONS: &str = "no actions, which topoSet needs";
+
 /// The most zones a region may describe, and the most outside points a zone may give.
 pub const MAX_ZONES: usize = 1_000;
 
@@ -206,7 +210,11 @@ fn read_zone(name: &str, body: &Dict, at: &str, problem: &mut impl FnMut(&str, S
                 }
             },
             "outside" => {
-                match crate::description::list(e).map(|items| items.iter().map(point).collect::<Option<Vec<_>>>()) {
+                // At most one point past the most a zone may give (CellZone::problem says so): no more is
+                // collected.
+                match crate::description::list(e)
+                    .map(|items| items.iter().take(MAX_ZONES + 1).map(point).collect::<Option<Vec<_>>>())
+                {
                     Some(Some(ps)) => outside = Some(ps),
                     _ => {
                         ok = false;
@@ -275,7 +283,10 @@ pub struct Target {
     /// The region whose `zones` it makes: the reader's own, or for a split the region it is
     /// split from.
     pub owner: String,
-    pub zones: Vec<CellZone>,
+    /// Other regions whose zones it makes the same (splits from them sharing the file).
+    pub owners: Vec<String>,
+    /// Shared by a region's targets: a region's zones aren't copied for each file.
+    pub zones: std::sync::Arc<Vec<CellZone>>,
     /// A `setSet` batch (OpenFOAM-8), not a dictionary.
     pub batch: bool,
 }
@@ -322,6 +333,30 @@ pub fn unread(path: &str, regions: &[String]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The paths of the other dictionaries the description's steps read (each changeDictionaryDict
+/// and createPatchDict), from the steps alone: a zone file there would be read by two tools.
+pub fn other_dictionaries(d: &Description) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in &d.regions {
+        if crate::coupling::runs(r) {
+            out.push(crate::coupling::dict_path(&r.name));
+        }
+        if crate::create_patch::runs(r) {
+            out.push(crate::create_patch::dict_path(&r.name));
+        }
+    }
+    if d.regions.iter().any(crate::create_patch::runs_root) {
+        out.push(crate::create_patch::ROOT_PATH.to_string());
+    }
+    out
+}
+
+/// The regions whose own steps read `file` (in `version`'s scripts): those an [`unsplit`] file
+/// is left out for too.
+pub fn readers(d: &Description, version: OfVersion, file: &str) -> Vec<String> {
+    d.regions.iter().filter(|r| step_files(r, version).iter().any(|(p, _)| p == file)).map(|r| r.name.clone()).collect()
 }
 
 /// The splits by a zone the region split from doesn't describe (a description written before
@@ -375,9 +410,12 @@ pub fn runs(r: &RegionDesc) -> bool {
 /// dictionary. With `only`, a problem of other regions alone doesn't refuse it.
 pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Result<Vec<Target>, String> {
     let mut out: Vec<Target> = Vec::new();
-    // Each problem with the regions it concerns.
-    let mut problems: Vec<(Vec<String>, String)> = Vec::new();
-    let mut add = |t: Target, problems: &mut Vec<(Vec<String>, String)>| match out.iter_mut().find(|x| x.path == t.path)
+    // Each problem with the regions it concerns, and the file it is of (if one): the regions
+    // that end up reading that file, or whose zones it makes, are concerned too.
+    let mut problems: Vec<(Vec<String>, String, Option<String>)> = Vec::new();
+    let mut add = |t: Target, problems: &mut Vec<(Vec<String>, String, Option<String>)>| match out
+        .iter_mut()
+        .find(|x| x.path == t.path)
     {
         Some(x) if x.batch != t.batch || x.zones != t.zones => {
             let why = if x.batch != t.batch {
@@ -418,7 +456,7 @@ pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Resul
             let mut who: Vec<String> = x.regions.iter().chain(&t.regions).cloned().collect();
             who.push(x.owner.clone());
             who.push(t.owner.clone());
-            problems.push((who, why));
+            problems.push((who, why, Some(t.path.clone())));
         }
         Some(x) => {
             for r in t.regions {
@@ -426,13 +464,24 @@ pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Resul
                     x.regions.push(r);
                 }
             }
+            if t.owner != x.owner && !x.owners.contains(&t.owner) {
+                x.owners.push(t.owner);
+            }
         }
         None => out.push(t),
     };
     for r in &d.regions {
+        let zones = std::sync::Arc::new(r.zones.clone());
         for (path, batch) in step_files(r, version) {
             add(
-                Target { path, regions: vec![r.name.clone()], owner: r.name.clone(), zones: r.zones.clone(), batch },
+                Target {
+                    path,
+                    regions: vec![r.name.clone()],
+                    owner: r.name.clone(),
+                    owners: Vec::new(),
+                    zones: std::sync::Arc::clone(&zones),
+                    batch,
+                },
                 &mut problems,
             );
         }
@@ -442,12 +491,10 @@ pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Resul
                 problems.push((
                     who,
                     format!("region {} is split from region {}, which isn't in the description", r.name, sp.of),
+                    None,
                 ));
                 continue;
             };
-            // A region that describes no zones (a description from before them): its split's
-            // file is left out ([`unsplit`]), not written without the zone; and a split whose zone
-            // isn't known gets none (its scripts can't be written either).
             // A split whose zone the region doesn't describe (none at all, taken out, or a file
             // the import couldn't read): its file is left out ([`unsplit`]), not written without
             // the zone; and a split whose zone isn't known gets none (its scripts can't be
@@ -460,9 +507,12 @@ pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Resul
                     path: in_case(&sp.dict),
                     regions: vec![r.name.clone()],
                     owner: of.name.clone(),
+                    owners: Vec::new(),
                     // The split's zone only: splitMeshRegions -cellZones splits off every zone
                     // the file makes.
-                    zones: of.zones.iter().filter(|z| sp.zone.as_deref() == Some(z.name.as_str())).cloned().collect(),
+                    zones: std::sync::Arc::new(
+                        of.zones.iter().filter(|z| sp.zone.as_deref() == Some(z.name.as_str())).cloned().collect(),
+                    ),
                     batch: false,
                 },
                 &mut problems,
@@ -470,23 +520,35 @@ pub fn targets(d: &Description, version: OfVersion, only: Option<&str>) -> Resul
         }
     }
     for t in &out {
-        for z in &t.zones {
+        for z in t.zones.iter() {
             if let Some(p) = z.problem() {
                 let mut who = t.regions.clone();
                 who.push(t.owner.clone());
-                problems.push((who, format!("region {}, zone {}: {p}", t.owner, z.name)));
+                who.extend(t.owners.iter().cloned());
+                problems.push((who, format!("region {}, zone {}: {p}", t.owner, z.name), Some(t.path.clone())));
             }
         }
     }
-    // A split's file without its zone: not written for any region reading it.
+    // A problem of a file concerns every region reading it or whose zones it makes, as the
+    // targets ended up (a split merged in after the problem was found too).
+    for (who, _, path) in &mut problems {
+        let Some(t) = path.as_ref().and_then(|p| out.iter().find(|t| t.path == *p)) else { continue };
+        for r in t.regions.iter().chain(std::iter::once(&t.owner)).chain(&t.owners) {
+            if !who.contains(r) {
+                who.push(r.clone());
+            }
+        }
+    }
+    // A split's file without its zone: not written for any region reading it, whose ever zones
+    // it would make.
     let unsplit = unsplit(d);
-    out.retain(|t| !unsplit.iter().any(|(_, of, f)| *f == t.path && *of == t.owner));
+    out.retain(|t| !unsplit.iter().any(|(_, _, f)| *f == t.path));
     let concerns = |who: &[String]| only.is_none_or(|n| who.iter().any(|w| w == n));
-    if let Some((_, why)) = problems.into_iter().find(|(who, _)| concerns(who)) {
+    if let Some((_, why, _)) = problems.into_iter().find(|(who, _, _)| concerns(who)) {
         return Err(why);
     }
     if let Some(n) = only {
-        out.retain(|t| t.owner == n || t.regions.iter().any(|r| r == n));
+        out.retain(|t| t.owner == n || t.owners.iter().any(|r| r == n) || t.regions.iter().any(|r| r == n));
     }
     Ok(out)
 }
@@ -515,6 +577,8 @@ pub fn left(t: &Target, own: Option<&str>, there: bool, regions: &[String]) -> O
         });
     }
     match read(t, own) {
+        // A header and no actions (all [`read_dict`] reads but them): nothing written over is lost.
+        Err(why) if why == NO_ACTIONS => None,
         Err(why) => Some(format!(
             "it holds what system/umcfWorkflow doesn't ({why}): left as it is, as written over it would be lost: describe the zones of region {} with workflow.zone, or mend the file by hand",
             t.owner
@@ -598,7 +662,7 @@ pub fn dict(t: &Target) -> String {
     let mut s = format!(
         "FoamFile\n{{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \"{location}\";\n    object      topoSetDict;\n}}\n\nactions\n(\n"
     );
-    for z in &t.zones {
+    for z in t.zones.iter() {
         let (source, info) = match &z.cells {
             Cells::Box { min, max } => {
                 ("boxToCell", format!("            box             {}{};\n", tight(min), tight(max)))
@@ -629,7 +693,7 @@ pub fn dict(t: &Target) -> String {
 /// `cellZoneSet` line each (`setSet` reads what is before a `#` on a line).
 pub fn batch(t: &Target) -> String {
     let mut s = String::new();
-    for z in &t.zones {
+    for z in t.zones.iter() {
         match &z.cells {
             Cells::Box { min, max } => {
                 let _ = writeln!(s, "cellSet {} new boxToCell {}{}", z.name, tight(min), tight(max));
@@ -705,7 +769,8 @@ pub fn read_dict(root: &Dict) -> Result<Vec<CellZone>, String> {
             k => return Err(format!("its {}", crate::create_patch::cut(k))),
         }
     }
-    let Some(actions) = root.get("actions") else { return Ok(Vec::new()) };
+    // topoSet stops without an actions list: an empty one (`actions ();`) makes none.
+    let Some(actions) = root.get("actions") else { return Err(NO_ACTIONS.into()) };
     let Some(items) = crate::create_patch::listed(&actions.value) else {
         return Err("its actions, which aren't a list read whole".into());
     };
@@ -814,7 +879,8 @@ fn surface_info(info: &Dict) -> Result<Cells, String> {
         match e.key() {
             "file" => file = word_of(&e.value).and_then(|p| surface_file(&p)),
             "outsidePoints" => {
-                outside = crate::create_patch::listed(&e.value).and_then(|items| items.iter().map(point).collect());
+                outside = crate::create_patch::listed(&e.value)
+                    .and_then(|items| items.iter().take(MAX_ZONES + 1).map(point).collect());
             }
             k => match SURFACE_OPTIONS.iter().find(|(o, _)| *o == k) {
                 Some((_, want)) if same_option(&e.value, want) => {}
@@ -898,7 +964,7 @@ pub fn read_batch(text: &str) -> Result<Vec<CellZone>, String> {
             (Some("surfaceToCell"), [f, pts, options @ ..]) if options.len() == SURFACE_OPTIONS.len() => {
                 let file = atom(f).map(unescaped).and_then(|p| surface_file(&p));
                 let outside: Option<Vec<[f64; 3]>> = match pts {
-                    Node::List { items, .. } => items.iter().map(point).collect(),
+                    Node::List { items, .. } => items.iter().take(MAX_ZONES + 1).map(point).collect(),
                     _ => None,
                 };
                 let same = options

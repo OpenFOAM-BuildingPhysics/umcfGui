@@ -120,13 +120,15 @@ fn described(
                         ("outside", String::new()),
                     ]
                 }
-                // More than one outside point isn't shown: the field holds one (Edit as JSON).
-                Cells::Surface { file, outside } => vec![
-                    ("min", String::new()),
-                    ("max", String::new()),
-                    ("surface", file.clone()),
-                    ("outside", if let [one] = outside.as_slice() { point(one) } else { String::new() }),
-                ],
+                // More than one outside point: the field holds one, so they are held as JSON
+                // ([`held`]), not given here.
+                Cells::Surface { file, outside } => {
+                    let mut v = vec![("min", String::new()), ("max", String::new()), ("surface", file.clone())];
+                    if let [one] = outside.as_slice() {
+                        v.push(("outside", point(one)));
+                    }
+                    v
+                }
             })
         }
         "mesh.snappy" => {
@@ -194,6 +196,47 @@ fn same(k: &str, value: &str, was: &str) -> bool {
             trimmed(value) == trimmed(was)
         }
         _ => value.trim() == was.trim(),
+    }
+}
+
+/// What a card's fields can't show of what is chosen, held in the form's JSON instead: a zone's
+/// outside points when there is more than one. `chosen`: one was just chosen, whose points
+/// replace what is held; else (the description changed) what was changed since is kept. One
+/// without: what was held taken out, unless changed since.
+fn held(id: &str, d: Option<&Description>, region: &str, f: &mut FormState, chosen: bool) {
+    use umcf_model::topo_set::Cells;
+    if id != "workflow.zone" {
+        return;
+    }
+    let zone = f.values.get("zone").map(|v| v.trim().to_string()).unwrap_or_default();
+    let described = d.and_then(|d| d.region(region)).and_then(|r| r.zones.iter().find(|z| z.name == zone));
+    // A box chosen: no outside points go with it, whatever was held (it would be refused).
+    if chosen && described.is_some_and(|z| matches!(z.cells, Cells::Box { .. })) {
+        f.extra.remove("outside");
+        f.filled_extra.remove("outside");
+        return;
+    }
+    let points = described.and_then(|z| match &z.cells {
+        Cells::Surface { outside, .. } if outside.len() > 1 => {
+            Some(Value::Array(outside.iter().map(|p| Value::from(p.to_vec())).collect()))
+        }
+        _ => None,
+    });
+    match points {
+        // Filled in, unless what was filled was changed since (Edit as JSON): kept as typed.
+        Some(v) => {
+            if chosen || f.extra.get("outside") == f.filled_extra.get("outside") {
+                f.extra.insert("outside".into(), v.clone());
+                f.filled_extra.insert("outside".into(), v);
+            }
+        }
+        None => {
+            if let Some(was) = f.filled_extra.remove("outside")
+                && f.extra.get("outside") == Some(&was)
+            {
+                f.extra.remove("outside");
+            }
+        }
     }
 }
 
@@ -299,6 +342,7 @@ impl App {
         let description = case.and_then(|c| c.description()).map(|(d, _)| d);
         let Some(f) = self.dialog.as_mut().and_then(|d| d.form.as_mut()).filter(|f| !f.json) else { return };
         let region = f.values.get("region").map(|v| v.trim().to_string()).unwrap_or_default();
+        held(id, description.as_ref(), &region, f, false);
         // Gone from the description (an undo of adding it): what the form holds is all new.
         let Some(now) = described(id, case, description.as_ref(), &region, f) else {
             // What was filled in from it and not changed since goes with it.
@@ -527,6 +571,7 @@ impl App {
                 // What the description says of the region, patch or material: shown when it
                 // has it; a name it doesn't have (a new one, or one being typed) keeps what was
                 // typed, and loses what another's filled in.
+                held(id, description.as_ref(), &region, f, true);
                 let found = described(id, case, description.as_ref(), &region, f);
                 for k in card_fields(id) {
                     match found.as_ref().and_then(|v| v.iter().find(|(x, _)| x == k)) {

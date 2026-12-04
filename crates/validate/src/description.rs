@@ -193,17 +193,7 @@ fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
     }
     let case_regions: Vec<String> = case.regions.iter().map(|r| r.name.clone()).collect();
     // A zone file on the path of another dictionary the description writes.
-    let generated: Vec<String> = d
-        .regions
-        .iter()
-        .filter(|r| umcf_model::coupling::runs(r))
-        .map(|r| umcf_model::coupling::dict_path(&r.name))
-        .chain(
-            umcf_model::create_patch::targets(d, None)
-                .map(|t| t.into_iter().map(|t| t.path).collect::<Vec<_>>())
-                .unwrap_or_default(),
-        )
-        .collect();
+    let generated = ts::other_dictionaries(d);
     for t in targets.iter().filter(|t| generated.contains(&t.path)) {
         out.push(Diagnostic::new(
             Level::Warning,
@@ -217,13 +207,19 @@ fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
         ));
     }
     for (split, of, file) in ts::unsplit(d) {
+        let readers = ts::readers(d, version, &file);
+        let steps = if readers.is_empty() {
+            String::new()
+        } else {
+            format!(", nor for the steps of region {} reading it too", readers.join(", "))
+        };
         out.push(
             Diagnostic::new(
                 Level::Warning,
                 TOPO,
                 &file,
                 format!(
-                    "region {split} is split from region {of} by a cell zone region {of} doesn't describe: workflow.dictionaries doesn't write this file for the split (workflow.import reads the zones, or workflow.zone describes them)"
+                    "region {split} is split from region {of} by a cell zone region {of} doesn't describe: workflow.dictionaries doesn't write this file for the split{steps} (workflow.import reads the zones, or workflow.zone describes them)"
                 ),
             )
             .region(&split),
@@ -250,7 +246,9 @@ fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
                 t.owner
             ),
             (Some(have), None) => {
-                if have == ts::text(t) {
+                // Making just the zones described, in their order (umcfGui's with a comment
+                // added, or the case's own): as described already, kept as it is.
+                if have == ts::text(t) || ts::read(t, &have).is_ok_and(|z| z == *t.zones) {
                     continue;
                 }
                 let split_only = !t.regions.contains(&t.owner);
@@ -269,6 +267,10 @@ fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
                     )
                 } else {
                     match ts::read(t, &have) {
+                        Err(why) if why == ts::NO_ACTIONS => format!(
+                            "the case's own has {why}: workflow.dictionaries with replace writes it from the zones of region {}",
+                            t.owner
+                        ),
                         Err(why) => format!(
                             "the case's own holds what the description can't ({why}), which workflow.dictionaries leaves as it is: describe the zones of region {} with workflow.zone, or mend the file by hand",
                             t.owner

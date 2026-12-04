@@ -1586,3 +1586,36 @@ fn fields_can_be_read_after_the_case_opens() {
     assert_eq!(c.notes, whole.notes);
     assert!(c.region("street").unwrap().cell_zones.is_none());
 }
+
+#[test]
+fn a_text_file_changed_on_disk_since_the_open_isnt_written_over() {
+    // Review finding: put_file took its base from the disk at the time of the put, so a batch
+    // edited after the open (a command deciding from the text read then) was written over.
+    let mut fs = case();
+    // Not a dictionary (a stray brace): kept as text.
+    fs.insert("system/air/setset.batch", "not { a dictionary\n");
+    let mut c = Case::open(&fs).unwrap();
+    assert!(c.dict("system/air/setset.batch").is_none());
+    assert!(c.text("system/air/setset.batch").is_some());
+    fs.insert("system/air/setset.batch", "# edited since\n");
+    c.put_file(&fs, "system/air/setset.batch", b"cellSet trees new boxToCell (0 0 0)(2 2 2)\n".to_vec()).unwrap();
+    assert!(matches!(c.save(&mut fs, None), Err(Error::Conflict { .. })));
+    assert_eq!(fs.read("system/air/setset.batch", 1 << 20).unwrap().unwrap(), b"# edited since\n");
+}
+
+#[test]
+fn a_binary_file_doesnt_use_up_the_text_kept() {
+    // Review finding: binary files in system/ charged the budget of kept text, so a small batch
+    // visited after them wasn't kept.
+    let mut fs = case();
+    // Text but for one byte (not UTF-8).
+    let mut big = vec![b'x'; 1 << 19];
+    big[0] = 0xff;
+    for i in 0..10 {
+        fs.insert(&format!("system/a{i}.bin"), big.clone());
+    }
+    fs.insert("system/zz.batch", "not { a dictionary\n");
+    let options = OpenOptions { dict_bytes: 1 << 20, ..OpenOptions::default() };
+    let c = Case::open_with(&fs, options).unwrap();
+    assert!(c.text("system/zz.batch").is_some());
+}

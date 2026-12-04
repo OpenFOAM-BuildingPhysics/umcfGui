@@ -175,7 +175,7 @@ fn the_files_read_back_as_written() {
         for t in targets(&d, v, None).unwrap() {
             let text = text(&t);
             assert!(crate::blocks::untouched(&text), "{}", t.path);
-            assert_eq!(read(&t, &text).unwrap(), t.zones, "{}", t.path);
+            assert_eq!(read(&t, &text).unwrap(), *t.zones, "{}", t.path);
             // A batch reads as a dictionary too, as the case holds it.
             assert!(umcf_foam_dict::Document::parse(&text).is_ok_and(|doc| doc.to_string() == text), "{}", t.path);
         }
@@ -207,8 +207,10 @@ fn the_cases_files_are_read_strictly() {
     let zone = "{ name soil; type cellZoneSet; action new; source setToCellZone; sourceInfo { set soil; } }";
     let read_text = |t: &str| read_dict(&umcf_foam_dict::Document::parse(t).unwrap().root);
     assert_eq!(read_text(&pair(set, zone)).unwrap(), [boxed("soil", [0.0; 3], [1.0; 3])]);
-    // An empty file makes none; a header is read.
-    assert_eq!(read_text("FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }").unwrap(), []);
+    // An empty list makes none; a header is read; no actions at all is what topoSet stops on.
+    let header = "FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }";
+    assert_eq!(read_text(&format!("{header} actions ();")).unwrap(), []);
+    assert!(read_text(header).unwrap_err().contains("no actions"));
     for (text, why) in [
         (
             pair(set, "{ name soil; type cellZoneSet; action new; source setToCellZone; sourceInfo { set other; } }"),
@@ -362,7 +364,7 @@ fn what_is_left_says_why() {
     }
     let t = targets(&d, OfVersion::V12, None).unwrap();
     let split = t.iter().find(|t| t.path == "system/vegetation/topoSetDict").unwrap();
-    let own = dict(&Target { zones: vec![trees(), boxed("other", [0.0; 3], [1.0; 3])], ..split.clone() })
+    let own = dict(&Target { zones: vec![trees(), boxed("other", [0.0; 3], [1.0; 3])].into(), ..split.clone() })
         .replace("// checksum", "// edited");
     let why = left(split, Some(&own), true, &regions).unwrap();
     assert!(
@@ -387,4 +389,41 @@ fn what_is_left_says_why() {
     d.regions.push(second);
     let e = targets(&d, OfVersion::V12, None).unwrap_err();
     assert!(e.contains("is read by the splits of regions vegetation and vegetation2, each by its own zone"), "{e}");
+}
+
+#[test]
+fn a_file_shared_by_splits_of_several_regions_concerns_each() {
+    // Review finding: a and b sharing a file with the same zone, c with another zone: asked for
+    // b, the file was written with a's zone (c's split then took a's cells).
+    let split = |of: &str| {
+        Some(MeshBuild::Split(Split {
+            of: of.into(),
+            zone: Some("z".into()),
+            dict: "system/shared/topoSetDict".into(),
+        }))
+    };
+    let same = boxed("z", [0.0; 3], [1.0; 3]);
+    let d = Description {
+        regions: vec![
+            region("a", RegionKind::Fluid, Some(MeshBuild::Block), vec![], vec![same.clone()]),
+            region("b", RegionKind::Fluid, Some(MeshBuild::Block), vec![], vec![same]),
+            region("c", RegionKind::Fluid, Some(MeshBuild::Block), vec![], vec![boxed("z", [0.0; 3], [2.0; 3])]),
+            // s2 merging into the file after s3's conflict was found.
+            region("s1", RegionKind::Vegetation, split("a"), vec![], vec![]),
+            region("s3", RegionKind::Vegetation, split("c"), vec![], vec![]),
+            region("s2", RegionKind::Vegetation, split("b"), vec![], vec![]),
+        ],
+        ..Description::default()
+    };
+    assert!(targets(&d, OfVersion::V12, None).unwrap_err().contains("aren't the same"));
+    for r in ["a", "b", "c", "s1", "s2", "s3"] {
+        assert!(targets(&d, OfVersion::V12, Some(r)).is_err(), "{r}");
+    }
+    // A problem of a file b neither reads nor has its zones made in (a's own): not b's.
+    let mut d = d;
+    d.regions.retain(|r| r.name != "c" && r.name != "s3");
+    d.regions[0].steps = vec![topo()];
+    d.regions[0].zones.push(boxed("bad", [1.0; 3], [0.0; 3]));
+    assert!(targets(&d, OfVersion::V12, Some("a")).unwrap_err().contains("zone bad"));
+    assert!(targets(&d, OfVersion::V12, Some("b")).is_ok());
 }

@@ -340,12 +340,13 @@ umcf-cli run --case path/to/case \
 Refused, writing none: a split from a region the description doesn't have, a zone that isn't right (a name that isn't a plain word, a box whose
 min is above its max on an axis, a surface that isn't a file of `constant/triSurface`, no
 outside point), one file read for the zones of two regions that differ, or as a batch and as
-a `topoSetDict`, and a file named as another dictionary it writes for any region, asked for or not
-(`setSet "system/street/changeDictionaryDict"`) (with `region`, only a problem of that region, of the one it is split from or of
-one split from it). Generated, written over and kept as the other dictionaries are (`replace`;
-`region`: that region's, and the file a split from it, or the split it is, reads); the case's own
-that makes just the zones described, in their order, is as described already: it isn't written
-over (its layout and comments stay), as after `workflow.import`. Left as it is,
+a `topoSetDict` (with `region`, only a problem of a file that region's steps or split read, or
+that its zones or a split from it make); and, whatever region is asked for, a zone file of any region on the path of
+another dictionary a step reads (`setSet "system/street/changeDictionaryDict"`). Generated, written over and kept as the other dictionaries are (`replace`;
+`region`: that region's, and the file a split from it, or the split it is, reads); a file
+(the case's own, or umcfGui's with a comment added) that makes just the zones described, in their order, is as described already: it isn't written
+over (its layout and comments stay), as after `workflow.import`. A `topoSetDict` of a header
+alone, which `topoSet` stops on, is written as one by hand is, with `replace`. Left as it is,
 even with `replace`, and noted: the case's own that holds what the zones can't say (another
 action, source or option, a `cellSet` not followed by its zone, a zone made twice, a key given
 twice, a macro or directive, another entry at its top or in its `FoamFile` header, a line of a
@@ -1349,7 +1350,7 @@ its comments kept.
 | `workflow.region` | `region` with `kind` (`fluid`, `solid` or `vegetation`) adds the region or gives it that kind (an empty `materials { }` goes when a solid becomes another kind); with `remove: true` it is taken out, and what still names it (coupled patches, regions meshed from its [background](#background), the radiation) is listed. A solid with materials stays one |
 | `workflow.patch` | `region`, `patch` and any of `role`, `partner` (`{"region": "street", "patch": "top"}`), `from` (`["defaultFaces"]`: names, and patterns, a name that isn't a plain word quoted for it, `"\"region.1\""` given quoted; none with a quote, backslash, brace or space inside, nor a pattern that may not compile; at most 64), `type` (not a mapped one; only with `from`, which isn't taken away while it is there) and `name`. `null` takes a role, partner, `from` or `type` away; a patch the region doesn't list is added. A new name is followed by the region's [blocks](#blocks) and the partners that named the patch (its own too, when it is coupled to itself, unless the same call sets or takes away its partner) |
 | `workflow.material` | `region` (a solid), `material` (the name of its cell zone) and `model` (its `buildingMaterialModel`, or `null`), or `remove: true` |
-| `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone is written whole, on one line; a new one goes last ([the cell zones](#the-cell-zones)) |
+| `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone's entry is written whole, on one line: a comment or anything else inside it isn't kept (those around it are); a new one goes last ([the cell zones](#the-cell-zones)) |
 
 ```sh
 umcf-cli run --case path/to/case \

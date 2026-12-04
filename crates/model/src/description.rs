@@ -451,6 +451,17 @@ impl Description {
                 _ => None,
             })
             .collect();
+        wf.split_generated = self
+            .regions
+            .iter()
+            .filter(|r| match &r.mesh {
+                Some(MeshBuild::Split(sp)) => case
+                    .dict(&crate::topo_set::in_case(&sp.dict))
+                    .is_some_and(|doc| crate::blocks::untouched(&doc.to_string())),
+                _ => false,
+            })
+            .map(|r| r.name.clone())
+            .collect();
         wf.generate(version)
     }
 
@@ -1375,6 +1386,12 @@ fn import_zones(case: &Case, regions: &mut [RegionDesc], notes: &mut Vec<String>
         };
         match found {
             Some(Ok(z)) => Some(z),
+            Some(Err(why)) if why == ts::NO_ACTIONS => {
+                notes.push(format!(
+                    "region {whose}: {path} has {why}: it makes no zones; describe them (workflow.zone, and mesh.split for a split's), and workflow.dictionaries with replace writes it"
+                ));
+                None
+            }
             Some(Err(why)) => {
                 notes.push(format!(
                     "region {whose}: {path} holds what the description can't ({why}): its zones aren't described, and workflow.dictionaries leaves the file as it is"
@@ -1461,6 +1478,11 @@ fn import_zones(case: &Case, regions: &mut [RegionDesc], notes: &mut Vec<String>
             if let Some(x) = regions.get_mut(owner) {
                 for found in z.into_iter().filter(|x| Some(&x.name) == zone.as_ref()) {
                     match x.zones.iter().find(|w| w.name == found.name) {
+                        None if x.zones.len() >= crate::topo_set::MAX_ZONES => notes.push(format!(
+                            "region {of}: zone {} of {dict} isn't described: a region describes at most {} zones",
+                            found.name,
+                            crate::topo_set::MAX_ZONES
+                        )),
                         None => x.zones.push(found),
                         Some(w) if *w != found => notes.push(format!(
                             "region {name}: {dict}, which its split reads, makes zone {} of other cells than region {of}'s steps: those of {of}'s steps are described",
@@ -1482,8 +1504,11 @@ fn import_zones(case: &Case, regions: &mut [RegionDesc], notes: &mut Vec<String>
                     "region {name}: {dict}, which its split reads, makes other zones than the one it takes out: splitMeshRegions would split them off too"
                 ));
             }
+            // Past the most a region describes: counted, said once for the file.
+            let mut past: Vec<String> = Vec::new();
             for zone in z {
                 match x.zones.iter().find(|w| w.name == zone.name) {
+                    None if x.zones.len() >= crate::topo_set::MAX_ZONES => past.push(zone.name),
                     None => x.zones.push(zone),
                     Some(w) if *w != zone => notes.push(format!(
                         "region {name}: {dict}, which its split reads, makes zone {} of other cells than another split's file: the first is described",
@@ -1491,6 +1516,14 @@ fn import_zones(case: &Case, regions: &mut [RegionDesc], notes: &mut Vec<String>
                     )),
                     Some(_) => {}
                 }
+            }
+            if let Some(first) = past.first() {
+                notes.push(format!(
+                    "region {of}: {} of {dict}'s zones ({first}{}) aren't described: a region describes at most {} zones",
+                    past.len(),
+                    if past.len() > 1 { ", …" } else { "" },
+                    crate::topo_set::MAX_ZONES
+                ));
             }
         }
     }

@@ -5633,7 +5633,7 @@ fn the_zones_files_of_a_description_without_zones_are_left() {
         assert!(
             out.data["notes"]
                 .to_string()
-                .contains("region vegetation is split from region air by a cell zone region air doesn't describe"),
+                .contains("region vegetation is split from region air by a cell zone region air doesn't describe: system/air/topoSetDict isn't written for the split, nor for the steps of region air reading it too"),
             "{}",
             out.data
         );
@@ -5771,5 +5771,109 @@ fn a_batch_named_as_another_dictionary_is_refused() {
     s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
     let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
     assert!(e.contains("system/air/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    // Asked for the region whose dictionary it is, not the one whose batch it is: refused too.
+    let e = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap_err().to_string();
+    assert!(e.contains("system/air/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    // Air's createPatchDict, air having a createPatch problem of its own: the path is the
+    // steps', refused still when street is asked for.
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = match r.name.as_str() {
+            "air" => vec![RegionStep::CreatePatch],
+            "street" => vec![RegionStep::Sets { setset_batch: Some("system/air/createPatchDict".into()) }],
+            _ => Vec::new(),
+        };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    s.execute("workflow.zone", &json!({"region": "street", "zone": "soil", "min": [0, 0, 0], "max": [1, 1, 1]}))
+        .unwrap();
+    s.execute("workflow.patch", &json!({"region": "air", "patch": "newp", "from": ["foo"]})).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
+    assert!(e.contains("system/air/createPatchDict would be written as a setSet batch"), "{e}");
+    // In a region the case doesn't list yet (not read back): refused all the same.
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = match r.name.as_str() {
+            "street" => vec![
+                RegionStep::ChangeDictionary,
+                RegionStep::Sets { setset_batch: Some("system/other/changeDictionaryDict".into()) },
+            ],
+            _ => Vec::new(),
+        };
+    }
+    // Air's patch made by createPatch taken out (air runs none now).
+    if let Some(air) = d.regions.iter_mut().find(|r| r.name == "air") {
+        air.patches.retain(|p| p.from.is_empty());
+    }
+    let mut other = d.regions.iter().find(|r| r.name == "street").unwrap().clone();
+    other.name = "other".into();
+    other.steps = vec![RegionStep::ChangeDictionary];
+    d.regions.push(other);
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("system/other/changeDictionaryDict would be written as a setSet batch"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_region_describes_at_most_the_most_zones() {
+    use umcf_model::topo_set::{CellZone, Cells, MAX_ZONES};
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-zone-limit", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 12)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    let street = d.regions.iter_mut().find(|r| r.name == "street").unwrap();
+    street.zones = (0..MAX_ZONES)
+        .map(|i| CellZone { name: format!("z{i}"), cells: Cells::Box { min: [0.0; 3], max: [1.0; 3] } })
+        .collect();
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    // A new one past the most: refused; one there changed: fine.
+    let e = s
+        .execute("workflow.zone", &json!({"region": "street", "zone": "more", "min": [0, 0, 0], "max": [1, 1, 1]}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(&format!("describes {MAX_ZONES} zones, the most it may")), "{e}");
+    s.execute("workflow.zone", &json!({"region": "street", "zone": "z0", "max": [2, 2, 2]})).unwrap();
+    let (d, _) = s.case().unwrap().description().unwrap();
+    assert_eq!(d.region("street").unwrap().zones.len(), MAX_ZONES);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_zone_file_is_written_whatever_another_region_s_create_patch_problem() {
+    // Review finding: a createPatch problem of air refused a request for street's zones.
+    use umcf_model::workflow::RegionStep;
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-topo-set-scoped", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 12)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        r.steps = if r.name == "street" { vec![RegionStep::Sets { setset_batch: None }] } else { Vec::new() };
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    s.execute("workflow.zone", &json!({"region": "street", "zone": "soil", "min": [0, 0, 0], "max": [1, 1, 1]}))
+        .unwrap();
+    // Air's patch made by createPatch, which air's steps don't run: air's problem.
+    s.execute("workflow.patch", &json!({"region": "air", "patch": "west", "from": ["foo"]})).unwrap();
+    assert!(s.execute("workflow.dictionaries", &json!({})).is_err());
+    let out = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap();
+    assert!(out.data["written"].to_string().contains("system/street/topoSetDict"), "{}", out.data);
+    // A topoSetDict of a header alone (topoSet stops on it): not left, written with replace.
+    s.execute("case.save", &json!({})).unwrap();
+    std::fs::write(
+        dir.join("system/street/topoSetDict"),
+        "FoamFile { class dictionary; object topoSetDict; }\n// actions ( );\n",
+    )
+    .unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let out = s.execute("workflow.dictionaries", &json!({"region": "street", "replace": true})).unwrap();
+    assert_eq!(out.data["left"], json!([]), "{}", out.data);
+    assert_eq!(out.data["replaced"], json!(["system/street/topoSetDict"]), "{}", out.data);
     let _ = std::fs::remove_dir_all(&dir);
 }
