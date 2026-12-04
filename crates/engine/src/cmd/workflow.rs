@@ -347,7 +347,7 @@ pub(super) const ZONE: CommandSpec = CommandSpec {
     label: "Describe a cell zone",
     menu: "Case/Workflow/Describe a cell zone",
     shortcut: None,
-    params: "region: a region of system/umcfWorkflow; zone: the cell zone's name (a plain OpenFOAM word; added last when the region doesn't list it: the zones are made in their order). Its cells, one of: min and max, the corners of a box ([x, y, z] each, min not above max on any axis): the cells whose centres are in it (boxToCell); or surface, a closed surface's file in constant/triSurface (buildings.stl; .stl, .stlb, .stl.gz or .stlb.gz, without spaces, quotes or ; { } ( ) $ #), and outside, the points on the side of it that isn't the zone's ([[x, y, z], …], at least one; one may be given as [x, y, z]): the cells inside it and those it cuts (surfaceToCell, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100). A zone described already keeps what isn't given of the same kind (a box's other corner, a surface's file or its outside points); a box and a surface together are refused, unless one of them is the zone as described, which the other then replaces; a key given null isn't given. Or remove: true, which takes the zone out (a region split from the region by it is listed). The zone's entry is written whole, on one line (a comment inside it isn't kept; one holding another key than min, max, surface and outside, or a macro, directive or keyless value, is refused). A solid's material zones (its materials' names) and the air's tree zone are such zones. Edits the description only: the region's topoSetDict (or OpenFOAM-8 setSet batch) and the one a split from it reads follow once workflow.dictionaries writes them.",
+    params: "region: a region of system/umcfWorkflow; zone: the cell zone's name (a plain OpenFOAM word; added last when the region doesn't list it: the zones are made in their order). Its cells, one of: min and max, the corners of a box ([x, y, z] each, min not above max on any axis): the cells whose centres are in it (boxToCell); or surface, a closed surface's file in constant/triSurface (buildings.stl; .stl, .stlb, .stl.gz or .stlb.gz, without spaces, quotes or ; { } ( ) $ #), and outside, the points on the side of it that isn't the zone's ([[x, y, z], …], at least one; one may be given as [x, y, z]): the cells inside it and those it cuts (surfaceToCell, includeCut true, includeInside true, includeOutside false, nearDistance -1, curvature -100). A zone described already keeps what isn't given of the same kind (a box's other corner, a surface's file or its outside points); a box and a surface together are refused, unless one of them is the zone as described, which the other then replaces; a key given null isn't given. Or remove: true, which takes the zone out (a region split from the region by it is listed). The zone's entry is written whole, on one line (a comment inside it isn't kept; one holding another key than min, max, surface and outside, a key twice, or a macro, directive or keyless value, is refused). A solid's material zones (its materials' names) and the air's tree zone are such zones. Edits the description only: the region's topoSetDict (or OpenFOAM-8 setSet batch) and the one a split from it reads follow once workflow.dictionaries writes them.",
     enabled: needs_case,
     run: zone,
     journal: true,
@@ -1074,13 +1074,46 @@ fn dictionaries(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
     // Every zone file the steps and splits read, one left out for a zone not described too:
     // two tools would read one file, whether umcfGui writes it or reads it back or not.
     let zone_files = topo_set::zone_files(&d, version);
-    for (path, batch) in zone_files {
-        if generated.contains(&path) {
+    for (path, batch) in &zone_files {
+        if generated.contains(path) {
             return Err(Error::Failed(format!(
                 "{path} is read as {} and as another dictionary of {PATH}: give each its own file: no dictionary is written",
-                if batch { "a setSet batch" } else { "a topoSetDict" }
+                if *batch { "a setSet batch" } else { "a topoSetDict" }
             )));
         }
+    }
+    // Two zone files that are one file (through a linked directory or file), of any region: one
+    // region's zones would be written over another's, or one reported unchanged that isn't:
+    // refused.
+    // The file a path is on disk; for one not there yet, its directory's (a linked one too), in
+    // the case.
+    let file_of = |path: &str| {
+        o.fs.identity(path)
+            .or_else(|| {
+                path.rsplit_once('/')
+                    .filter(|(dir, _)| !dir.is_empty())
+                    .and_then(|(dir, name)| o.fs.identity(dir).map(|d| d.join(name)))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from(o.case.resolve(path)))
+    };
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    for (path, _) in &zone_files {
+        // A link to nothing, among the files this run writes or keeps (asked for, in the case's
+        // own directories): which file it would be isn't known (another region's, once written):
+        // refused. Another is left as it is, with a note.
+        let ours = zone_targets.iter().any(|t| t.path == *path) && topo_set::unread(path, &case_regions).is_none();
+        if ours && o.fs.is_link(path) && o.fs.identity(path).is_none() {
+            return Err(Error::Failed(format!(
+                "{path} is a symbolic link to a file not there: it may be another region's zone file once that is written: give it its own file, or name the file it points to, in {PATH}: no dictionary is written"
+            )));
+        }
+        let file = file_of(path);
+        if let Some(other) = files.iter().find(|(f, p)| *f == file && p != path).map(|(_, p)| p) {
+            return Err(Error::Failed(format!(
+                "{path} and {other} are one file (through a linked directory or file): give each its own file, or name it once, in {PATH}: no dictionary is written"
+            )));
+        }
+        files.push((file, path.clone()));
     }
     // One path for two generated files (a setSet batch named as a changeDictionaryDict): refused.
     for (i, (path, _, batch)) in texts.iter().enumerate() {

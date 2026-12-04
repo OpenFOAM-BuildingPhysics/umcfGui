@@ -1687,7 +1687,15 @@ fn a_put_file_whose_case_name_is_a_link_is_saved_through_the_real_file() {
     std::os::unix::fs::symlink("../street/setset.batch", root.join("system/air/setset.batch")).unwrap();
     let mut c = Case::open(&fs).unwrap();
     c.put_file(&fs, "system/street/setset.batch", b"two\n".to_vec()).unwrap();
-    c.save(&mut fs, None).unwrap();
+    // The put, through either path, before the save and after.
+    for _ in 0..2 {
+        assert_eq!(c.text("system/street/setset.batch").as_deref(), Some("two\n"));
+        assert_eq!(c.text("system/air/setset.batch").as_deref(), Some("two\n"));
+        if c.changed().is_empty() {
+            break;
+        }
+        c.save(&mut fs, None).unwrap();
+    }
     assert_eq!(std::fs::read_to_string(root.join("system/street/setset.batch")).unwrap(), "two\n");
     assert!(std::fs::symlink_metadata(root.join("system/air/setset.batch")).unwrap().file_type().is_symlink());
     std::fs::remove_dir_all(&root).unwrap();

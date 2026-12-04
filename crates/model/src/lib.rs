@@ -1292,7 +1292,10 @@ impl Case {
     /// the case holds no such file (not there, too large, past the total, elsewhere, or not read),
     /// or it isn't UTF-8.
     pub fn text(&self, rel: &str) -> Option<String> {
-        if let Some(f) = self.raw.get(rel) {
+        // As a command put it, under this path or another naming the same file (a link).
+        let key = self.resolve(rel);
+        let put = self.raw.get(rel).or_else(|| self.raw.iter().find(|(k, _)| self.resolve(k) == key).map(|(_, f)| f));
+        if let Some(f) = put {
             return String::from_utf8(f.bytes.to_vec()).ok();
         }
         if let Some(doc) = self.dict(rel) {

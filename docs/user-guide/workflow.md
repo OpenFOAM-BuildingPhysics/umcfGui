@@ -342,9 +342,10 @@ min is above its max on an axis, a surface that isn't a file of `constant/triSur
 outside point), one file read for the zones of two regions that differ, or as a batch and as
 a `topoSetDict` (with `region`, only a problem of a file that region's steps or split read, or
 that its zones or a split from it make); and, whatever region is asked for, a zone file of any region on the path of
-another dictionary a step reads (`setSet "system/street/changeDictionaryDict"`), and a batch on a
-path naming a file put already under another path (two regions' batches that are one file
-through a linked directory). Generated, written over and kept as the other dictionaries are (`replace`;
+another dictionary a step reads (`setSet "system/street/changeDictionaryDict"`), and two zone files
+that are one file through a linked directory or file (`system/air/setset.batch` and
+`system/street/setset.batch` with `system/street` a link to `air`), and a zone file it would
+write that is a link to a file not there yet (it may become another region's once written). Generated, written over and kept as the other dictionaries are (`replace`;
 `region`: that region's, and the file a split from it, or the split it is, reads); a file
 (the case's own, or umcfGui's with a comment added) that makes just the zones described, in their order, is as described already: it isn't written
 over (its layout and comments stay), as after `workflow.import`. A `topoSetDict` of a header
@@ -1352,7 +1353,7 @@ its comments kept.
 | `workflow.region` | `region` with `kind` (`fluid`, `solid` or `vegetation`) adds the region or gives it that kind (an empty `materials { }` goes when a solid becomes another kind); with `remove: true` it is taken out, and what still names it (coupled patches, regions meshed from its [background](#background), the radiation) is listed. A solid with materials stays one |
 | `workflow.patch` | `region`, `patch` and any of `role`, `partner` (`{"region": "street", "patch": "top"}`), `from` (`["defaultFaces"]`: names, and patterns, a name that isn't a plain word quoted for it, `"\"region.1\""` given quoted; none with a quote, backslash, brace or space inside, nor a pattern that may not compile; at most 64), `type` (not a mapped one; only with `from`, which isn't taken away while it is there) and `name`. `null` takes a role, partner, `from` or `type` away; a patch the region doesn't list is added. A new name is followed by the region's [blocks](#blocks) and the partners that named the patch (its own too, when it is coupled to itself, unless the same call sets or takes away its partner) |
 | `workflow.material` | `region` (a solid), `material` (the name of its cell zone) and `model` (its `buildingMaterialModel`, or `null`), or `remove: true` |
-| `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone's entry is written whole, on one line: a comment inside it isn't kept (those around it are), and a zone whose entry holds another key than `min`, `max`, `surface` and `outside`, or a macro, directive or value without a key, is refused, naming it; a new one goes last ([the cell zones](#the-cell-zones)) |
+| `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone's entry is written whole, on one line: a comment inside it isn't kept (those around it are), and a zone whose entry holds another key than `min`, `max`, `surface` and `outside`, a key given twice, a macro or directive (in a value too), or a value without a key, is refused, naming it; a new one goes last ([the cell zones](#the-cell-zones)) |
 
 ```sh
 umcf-cli run --case path/to/case \

@@ -513,10 +513,26 @@ impl Case {
             let mut other: Vec<String> = Vec::new();
             match e.dict() {
                 Some(old) => {
+                    let mut seen: Vec<&str> = Vec::new();
                     for item in &old.items {
                         match item {
+                            // A kept key's value with a macro or directive in it, or a key given
+                            // twice: lost too.
                             umcf_foam_dict::Item::Entry(x)
-                                if ["min", "max", "surface", "outside"].contains(&x.key()) => {}
+                                if ["min", "max", "surface", "outside"].contains(&x.key()) =>
+                            {
+                                if let Some(n) = x.value.iter().map(Node::compact).find(|t| t.contains(['$', '#'])) {
+                                    // A long value (an outside list) shortened.
+                                    let n = match n.char_indices().nth(60) {
+                                        Some((at, _)) => format!("{} …", &n[..at]),
+                                        None => n,
+                                    };
+                                    other.push(format!("`{} {n}`", x.key()));
+                                } else if seen.contains(&x.key()) {
+                                    other.push(format!("a second `{}`", x.key()));
+                                }
+                                seen.push(x.key());
+                            }
                             umcf_foam_dict::Item::Entry(x) => other.push(format!("`{}`", x.key())),
                             umcf_foam_dict::Item::Directive { name, .. } | umcf_foam_dict::Item::Macro { name, .. } => {
                                 other.push(format!("`{}`", name.text))

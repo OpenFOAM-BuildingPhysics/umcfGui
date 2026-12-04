@@ -5733,6 +5733,51 @@ fn a_split_s_file_with(i: usize, dict: &str) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn zone_files_that_are_one_file_through_a_link_are_refused() {
+    // Review: two regions naming one file through a linked directory: one's zones were written
+    // over the other's, or one reported unchanged that wasn't.
+    use umcf_model::topo_set::{CellZone, Cells};
+    use umcf_model::workflow::RegionStep;
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-zone-link", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 8)).unwrap();
+    std::os::unix::fs::symlink("air", dir.join("system/linked")).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        let (batch, max) = match r.name.as_str() {
+            "air" => ("system/air/zones.batch", 1.0),
+            "street" => ("system/linked/zones.batch", 2.0),
+            _ => continue,
+        };
+        r.steps = vec![RegionStep::Sets { setset_batch: Some(batch.into()) }];
+        r.zones = vec![CellZone { name: "z".into(), cells: Cells::Box { min: [0.0; 3], max: [max; 3] } }];
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    for params in [json!({}), json!({"region": "street"})] {
+        let e = s.execute("workflow.dictionaries", &params).unwrap_err().to_string();
+        assert!(e.contains("are one file (through a linked directory or file)"), "{e}");
+    }
+    assert!(!dir.join("system/air/zones.batch").exists());
+    // A file link to a file not there yet (air's, once written): refused too.
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    for r in &mut d.regions {
+        if r.name == "street" {
+            r.steps = vec![RegionStep::Sets { setset_batch: Some("system/street/zones.batch".into()) }];
+        }
+    }
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    std::os::unix::fs::symlink("../air/zones.batch", dir.join("system/street/zones.batch")).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let e = s.execute("workflow.dictionaries", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("system/street/zones.batch is a symbolic link to a file not there"), "{e}");
+    assert!(!dir.join("system/air/zones.batch").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_batch_named_as_another_dictionary_is_refused() {
     use umcf_model::workflow::RegionStep;
@@ -5925,5 +5970,20 @@ fn a_zone_holding_another_key_isnt_edited_over_it() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("holds `$keep`, which the edit would lose"), "{e}");
+    // A macro in a kept key's value, and a key given twice: the same, though both are given.
+    let at = text.find("min (").unwrap();
+    let end = at + text[at..].find(';').unwrap();
+    for (with, lost) in [
+        (format!("{}min $lower{}", &text[..at], &text[end..]), "holds `min $lower`"),
+        (text.replacen("max (", "min (5 5 5); max (", 1), "holds a second `min`"),
+    ] {
+        std::fs::write(dir.join("system/umcfWorkflow"), with).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let e = s
+            .execute("workflow.zone", &json!({"region": "street", "zone": "soil", "min": [0, 0, 0], "max": [2, 2, 2]}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(lost) && e.contains("which the edit would lose"), "{e}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
