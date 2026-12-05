@@ -61,6 +61,7 @@ pub mod snappy;
 pub mod snappy_import;
 pub mod tables;
 pub mod topo_set;
+pub mod view_factors;
 pub mod workflow;
 
 pub use controls::Controls;

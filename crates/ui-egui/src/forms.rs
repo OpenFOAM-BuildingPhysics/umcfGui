@@ -584,7 +584,8 @@ pub(crate) fn grid_text(kind: Kind, v: &Value, start: &str) -> Option<String> {
         }
         Kind::NumberMap(keys) => {
             let m = v.as_object()?;
-            if !m.keys().all(|k| keys.contains(&k.as_str())) || !m.values().all(numeric) {
+            // An empty one too is held, for the command to refuse (not taken for null).
+            if m.is_empty() || !m.keys().all(|k| keys.contains(&k.as_str())) || !m.values().all(numeric) {
                 return None;
             }
             Some(
@@ -1237,7 +1238,7 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         id: "workflow.patch",
-        intro: "A patch of a region of system/umcfWorkflow: its role, its partner, the patches createPatch makes it of and their type, or a new name (a patch the region doesn't list is added).",
+        intro: "A patch of a region of system/umcfWorkflow: its role, its partner, the patches createPatch makes it of and their type, how faceAgglomerate coarsens it (the radiation region's), or a new name (a patch the region doesn't list is added).",
         fields: &[
             field("region", "Region", Kind::WorkflowRegion, "A region of system/umcfWorkflow"),
             field("patch", "Patch", Kind::Pick("a patch, or a new one"), "A patch of the region, or a new one"),
@@ -1261,6 +1262,12 @@ static SPECS: &[Spec] = &[
                 "Type",
                 Kind::Model,
                 "The type createPatch makes it of, over the one its role gives (wall for a plain wall); empty: by its role",
+            ),
+            field(
+                "viewFactors",
+                "View factors",
+                Kind::NumberMap(&["nFacesInCoarsestLevel", "featureAngle"]),
+                "A patch of the radiation region: how faceAgglomerate coarsens it (faces in the coarsest level, feature angle in degrees, 0 when only it is empty); empty: by its role",
             ),
             field(
                 "name",
@@ -1629,12 +1636,29 @@ impl FormState {
             }
             if let Kind::Numbers(labels) | Kind::Counts(labels) | Kind::NumberMap(labels) = f.kind {
                 let v = parts(self.values.get(f.key).map(String::as_str).unwrap_or(""), labels.len());
-                if v.iter().all(|p| p.trim().is_empty()) {
-                    continue;
-                }
                 // Left as the case has it: not sent (the settings).
                 let was = parts(self.initial.get(f.key).map(String::as_str).unwrap_or(""), labels.len());
+                if v.iter().all(|p| p.trim().is_empty()) {
+                    // Numbers by name filled from the case, emptied: taken away (a patch's view
+                    // factors, by its role then).
+                    // (Not over what Edit as JSON held that the field can't show.)
+                    if matches!(f.kind, Kind::NumberMap(_))
+                        && !spec.changed_only
+                        && was.iter().any(|p| !p.trim().is_empty())
+                        && !out.contains_key(f.key)
+                    {
+                        out.insert(f.key.to_string(), Value::Null);
+                    }
+                    continue;
+                }
                 if spec.changed_only && v.iter().map(|x| x.trim()).eq(was.iter().map(|x| x.trim())) {
+                    continue;
+                }
+                // Numbers by name filled from the case and left so: not sent (a patch's view
+                // factors, with its role changed).
+                if matches!(f.kind, Kind::NumberMap(_)) && v.iter().map(|x| x.trim()).eq(was.iter().map(|x| x.trim())) {
+                    // (What Edit as JSON held is given up for them.)
+                    out.remove(f.key);
                     continue;
                 }
                 if let Kind::NumberMap(keys) = f.kind {
@@ -1642,6 +1666,10 @@ impl FormState {
                     for (p, k) in v.iter().zip(keys.iter()) {
                         let p = p.trim();
                         if p.is_empty() {
+                            // A patch's featureAngle may be left out (0).
+                            if *k == "featureAngle" {
+                                continue;
+                            }
                             return Err(format!("{}: give all {} (none to leave them)", f.label, keys.len()));
                         }
                         let n = serde_json::from_str::<Value>(p)
@@ -1740,6 +1768,16 @@ impl FormState {
         let mut v = self.params_for(spec, false)?;
         if let Some(o) = v.as_object_mut() {
             for (k, x) in &self.extra {
+                // Numbers by name typed since: what was held for the field is given up (as OK
+                // gives it up).
+                let typed = spec.fields.iter().any(|f| {
+                    f.key == k.as_str()
+                        && matches!(f.kind, Kind::NumberMap(_))
+                        && self.values.get(f.key).is_some_and(|v| v.split(PARTS).any(|p| !p.trim().is_empty()))
+                });
+                if typed {
+                    continue;
+                }
                 o.entry(k.clone()).or_insert_with(|| x.clone());
             }
         }
@@ -1816,8 +1854,11 @@ impl FormState {
                 }
                 Kind::RegionRows | Kind::MaterialRows | Kind::NumberMap(_) => {
                     let text = match &v {
-                        // Left out: as the case has it when only the changed are sent.
-                        None if spec.changed_only => Some(self.initial.get(f.key).cloned().unwrap_or_default()),
+                        // Left out: as the case has it when only the changed are sent, and numbers
+                        // by name (left out as unchanged; null takes them away).
+                        None if spec.changed_only || matches!(f.kind, Kind::NumberMap(_)) => {
+                            Some(self.initial.get(f.key).cloned().unwrap_or_default())
+                        }
                         None => Some(String::new()),
                         Some(v) => grid_text(f.kind, v, ""),
                     };

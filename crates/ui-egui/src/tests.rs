@@ -3746,6 +3746,60 @@ fn the_workflow_cards_fill_from_the_description() {
     h.run();
     h.run();
     assert_eq!(form(&h).params(spec).unwrap()["on"], json!("off"));
+    // The radiation region's patch: its view factors filled in, sent only when changed.
+    let spec = crate::forms::spec("workflow.patch").unwrap();
+    h.state_mut().act(
+        "workflow.patch",
+        json!({"region": "air", "patch": "ground", "viewFactors": {"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}}),
+    );
+    h.run();
+    h.run();
+    h.state_mut().invoke("workflow.patch");
+    h.run();
+    set(&mut h, "region", "air");
+    h.run();
+    set(&mut h, "patch", "ground");
+    h.run();
+    h.run();
+    assert_eq!(form(&h).values["viewFactors"], "300|12.5");
+    assert_eq!(form(&h).params(spec).unwrap(), json!({"region": "air", "patch": "ground"}));
+    set(&mut h, "role", "");
+    assert_eq!(form(&h).params(spec).unwrap(), json!({"region": "air", "patch": "ground", "role": null}));
+    set(&mut h, "role", "ground");
+    set(&mut h, "viewFactors", "400|12.5");
+    assert_eq!(
+        form(&h).params(spec).unwrap(),
+        json!({"region": "air", "patch": "ground", "viewFactors": {"nFacesInCoarsestLevel": 400, "featureAngle": 12.5}})
+    );
+    // Emptied: taken away, its role's then.
+    set(&mut h, "viewFactors", "|");
+    assert_eq!(form(&h).params(spec).unwrap(), json!({"region": "air", "patch": "ground", "viewFactors": null}));
+    // Through Edit as JSON and back unchanged: left out, so still not sent.
+    let mut f = form(&h);
+    f.values.insert("viewFactors", "300|12.5".into());
+    let j = f.json_view(spec).unwrap();
+    assert!(j.get("viewFactors").is_none(), "{j}");
+    f.fill(spec, &j).unwrap();
+    assert_eq!(f.values["viewFactors"], "300|12.5");
+    assert!(f.params(spec).unwrap().get("viewFactors").is_none());
+    // A value the field can't show: sent as it is (the command refuses it), not taken for null.
+    let mut bad = j.clone();
+    bad["viewFactors"] = json!("bad");
+    f.fill(spec, &bad).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!("bad"));
+    // An empty one too: held, not taken for null.
+    bad["viewFactors"] = json!({});
+    f.fill(spec, &bad).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!({}));
+    // The case's numbers typed again: what was held given up, nothing sent.
+    f.values.insert("viewFactors", "300|12.5".into());
+    assert!(f.params(spec).unwrap().get("viewFactors").is_none());
+    assert!(f.json_view(spec).unwrap().get("viewFactors").is_none());
+    // Without its featureAngle (0 by the command): sent so.
+    let mut only = j.clone();
+    only["viewFactors"] = json!({"nFacesInCoarsestLevel": 70});
+    f.fill(spec, &only).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!({"nFacesInCoarsestLevel": 70}));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

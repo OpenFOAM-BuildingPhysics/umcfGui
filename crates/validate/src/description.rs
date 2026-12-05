@@ -19,6 +19,7 @@ const SNAPPY: &str = "workflow.snappy";
 const CHANGE: &str = "workflow.change-dictionary";
 const CREATE: &str = "workflow.create-patch";
 const TOPO: &str = "workflow.topo-set";
+const VIEW: &str = "workflow.view-factors";
 
 pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
     let Some((d, problems)) = case.description() else { return };
@@ -150,7 +151,103 @@ pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
     if problems.is_empty() {
         create_patch(case, &d, out);
         topo_set(case, &d, out);
+        view_factors(case, &d, out);
     }
+}
+
+/// `workflow.view-factors`: the radiation region's `viewFactorsDict` against what
+/// `workflow.dictionaries` writes from its patches ([`umcf_model::view_factors`]): one that
+/// can't be written (a name that isn't plain), one missing or that doesn't load, one umcfGui
+/// wrote that isn't what it writes now, and the case's own whose patches' numbers aren't the
+/// description's, or that can't be edited in place. A region not described, or without patches
+/// yet, is left to `workflow.dictionaries`' note; without a version the dictionary isn't
+/// compared. Only run when the description reads without problems (numbers out of range are
+/// one, under `workflow.description`).
+fn view_factors(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
+    use umcf_model::view_factors as vf;
+    // Another region's patches with viewFactors (radiation moved or taken out): not read.
+    for r in d.regions.iter().filter(|r| Some(r.name.as_str()) != vf::region(d)) {
+        let given: Vec<&str> = r.patches.iter().filter(|p| p.view_factors.is_some()).map(|p| p.name.as_str()).collect();
+        if !given.is_empty() {
+            out.push(
+                Diagnostic::new(
+                    Level::Warning,
+                    VIEW,
+                    PATH,
+                    format!(
+                        "region {}: viewFactors of {} {} aren't read, as it isn't the radiation region{}: workflow.patch with viewFactors null takes them away",
+                        r.name,
+                        if given.len() == 1 { "patch" } else { "patches" },
+                        given.join(", "),
+                        vf::region(d).map_or_else(|| " (there is none)".to_string(), |x| format!(" ({x} is)"))
+                    ),
+                )
+                .region(&r.name),
+            );
+        }
+    }
+    let Some(name) = vf::region(d) else { return };
+    if d.region(name).is_none_or(|r| r.patches.is_empty()) {
+        return;
+    }
+    let Some(version) = d.version.or(case.layout.version) else { return };
+    let path = vf::path(name, version);
+    let warn = |at: &str, m: String| Diagnostic::new(Level::Warning, VIEW, at, m).region(name);
+    let (want, entries) = match (vf::dict(d, version, vf::sky(case, name)), vf::entries(d)) {
+        (Ok(t), Ok((_, e))) => (t, e),
+        (Err(e), _) | (_, Err(e)) => {
+            out.push(warn(
+                PATH,
+                format!("region {name}: its viewFactorsDict can't be written from the description: {e}"),
+            ));
+            return;
+        }
+    };
+    let message = match case.dict(&path) {
+        None if case.exists(&path) == Some(true) => {
+            "doesn't load as a dictionary (or is a directory): workflow.dictionaries can't write it until it is mended or removed".to_string()
+        }
+        None if case.exists(&path).is_none() => {
+            "whether it is there isn't known (the case is too large to list, or its directory couldn't be listed): workflow.dictionaries writes it if it isn't there, and leaves one that doesn't load".to_string()
+        }
+        None => format!(
+            "not there: faceAgglomerate stops without it {}; workflow.dictionaries writes it from the patches of region {name}",
+            if matches!(version, umcf_core::OfVersion::V8) { "when the scripts don't give it another file (umcfGui's don't)" } else { "when the scripts give it this file (as umcfGui's do)" }
+        ),
+        Some(doc) => {
+            let have = doc.to_string();
+            if blocks::untouched(&have) {
+                if have == want {
+                    return;
+                }
+                format!(
+                    "written by umcfGui otherwise than it writes region {name}'s now (other patches or numbers, another gravity, another OpenFOAM version, or an older umcfGui): workflow.dictionaries writes it again"
+                )
+            } else {
+                match vf::edit(&have, &entries) {
+                    Ok(new) if new == have => return,
+                    Ok(_) => {
+                        let off: Vec<&str> = entries
+                            .iter()
+                            .filter(|(p, a)| vf::read(doc, p) != Some(*a))
+                            .map(|(p, _)| p.as_str())
+                            .collect();
+                        let shown: Vec<&str> = off.iter().take(MAX_SAID).copied().collect();
+                        format!(
+                            "the numbers of {} {}{} aren't those of the description (viewFactors, else the role's): workflow.dictionaries sets them in place",
+                            if off.len() == 1 { "patch" } else { "patches" },
+                            shown.join(", "),
+                            if off.len() > shown.len() { ", …" } else { "" }
+                        )
+                    }
+                    Err(why) => format!(
+                        "workflow.dictionaries can't set the patches' numbers in it: {why}: mend it by hand"
+                    ),
+                }
+            }
+        }
+    };
+    out.push(warn(&path, message));
 }
 
 /// `workflow.topo-set`: each file that makes cell zones the description's steps and splits read

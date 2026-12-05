@@ -2,7 +2,14 @@ use super::*;
 use crate::description::PatchDesc;
 
 fn patch(name: &str, role: Option<Role>, from: &[&str]) -> PatchDesc {
-    PatchDesc { name: name.into(), role, partner: None, from: from.iter().map(|s| s.to_string()).collect(), kind: None }
+    PatchDesc {
+        view_factors: None,
+        name: name.into(),
+        role,
+        partner: None,
+        from: from.iter().map(|s| s.to_string()).collect(),
+        kind: None,
+    }
 }
 
 fn region(
@@ -38,6 +45,7 @@ fn root_mesh() -> Option<MeshBuild> {
 /// createPatch making the buildings' walls of blockMesh's defaultFaces, each solid its sides.
 fn three() -> Description {
     let buildings = |partner: bool| PatchDesc {
+        view_factors: None,
         partner: partner.then(|| ("air".to_string(), "buildings".to_string())),
         ..patch("buildings", Some(Role::Coupled), &["defaultFaces"])
     };

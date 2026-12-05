@@ -2143,13 +2143,13 @@ fn the_description_is_edited_entry_by_entry() {
     assert_eq!(out.message, "system/umcfWorkflow: patch top of region roofs is now outside");
     assert_eq!(
         region(&mut s, "roofs")["patches"],
-        json!([{ "name": "outside", "role": "coupled", "partner": { "region": "air", "patch": "roofs" }, "from": [], "type": null }])
+        json!([{ "name": "outside", "role": "coupled", "partner": { "region": "air", "patch": "roofs" }, "from": [], "type": null, "viewFactors": null }])
     );
     s.execute("workflow.patch", &json!({ "region": "roofs", "patch": "outside", "role": null, "partner": null }))
         .unwrap();
     assert_eq!(
         region(&mut s, "roofs")["patches"],
-        json!([{ "name": "outside", "role": null, "partner": null, "from": [], "type": null }])
+        json!([{ "name": "outside", "role": null, "partner": null, "from": [], "type": null, "viewFactors": null }])
     );
     s.execute("workflow.material", &json!({ "region": "roofs", "material": "tiles", "remove": true })).unwrap();
     assert_eq!(region(&mut s, "roofs")["materials"], json!([]));
@@ -4904,6 +4904,274 @@ fn a_region_meshed_from_another_regions_background() {
 }
 
 #[test]
+fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
+    use umcf_model::description::{PatchDesc, Role};
+    for version in [8, 12] {
+        let dir = std::env::temp_dir().join(format!("umcf-engine-{}-view-factors-{version}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::with_backup(".umcfgui/backup/test");
+        s.execute("case.new", &canyon_params(&dir, version)).unwrap();
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        let patch = |name: &str, role: Role| PatchDesc {
+            name: name.into(),
+            role: Some(role),
+            partner: Some(("air".into(), name.into())),
+            from: Vec::new(),
+            kind: None,
+            view_factors: None,
+        };
+        d.regions.iter_mut().find(|r| r.name == "vegetation").unwrap().patches =
+            vec![patch("top", Role::Sky), patch("ground", Role::Ground)];
+        d.regions.iter_mut().find(|r| r.name == "air").unwrap().patches = vec![patch("top", Role::Top)];
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        // The case's own, with what the description doesn't say.
+        let vf = if version == 8 { "constant/vegetation/viewFactorsDict" } else { "system/vegetation/viewFactorsDict" };
+        let own = "FoamFile { version 2.0; format ascii; class dictionary; object viewFactorsDict; }\n\
+                   writeFacesAgglomeration false; // ours\n\
+                   top\n{\n    nFacesInCoarsestLevel 99;\n    featureAngle 10;\n}\n";
+        std::fs::write(dir.join(vf), own).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let text = |s: &Session| s.case().unwrap().dict(vf).unwrap().to_string();
+        let said = |s: &mut Session| -> Vec<String> {
+            let check = s.execute("case.check", &Value::Null).unwrap();
+            check.data["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["code"] == "workflow.view-factors")
+                .map(|d| format!("{}: {}", d["path"].as_str().unwrap_or(""), d["message"].as_str().unwrap_or("")))
+                .collect()
+        };
+        assert_eq!(
+            said(&mut s),
+            [format!(
+                "{vf}: the numbers of patches top, ground aren't those of the description (viewFactors, else the role's): workflow.dictionaries sets them in place"
+            )]
+        );
+        // Edited in place, without replace: the numbers set, the rest kept.
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["edited"], json!([vf]), "{}", out.data);
+        let now = text(&s);
+        assert!(now.contains("writeFacesAgglomeration false; // ours"), "{now}");
+        assert!(now.contains("nFacesInCoarsestLevel 10;") && !now.contains("99"), "{now}");
+        assert!(now.contains("ground") && now.contains("nFacesInCoarsestLevel 50;"), "{now}");
+        assert_eq!(said(&mut s), Vec::<String>::new());
+        // Again: unchanged.
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["unchanged"], json!([vf]), "{}", out.data);
+        // A patch's own numbers, through workflow.patch: written, shown in the description.
+        let out = s
+            .execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}}),
+            )
+            .unwrap();
+        let top =
+            &out.data["description"]["regions"].as_array().unwrap().iter().find(|r| r["name"] == "vegetation").unwrap()
+                ["patches"][0];
+        assert_eq!(top["viewFactors"], json!({"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}), "{top}");
+        // Set again: one entry, no stray `;` left behind or piled up in the description.
+        for _ in 0..2 {
+            s.execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}}),
+            )
+            .unwrap();
+        }
+        let desc = s.case().unwrap().dict("system/umcfWorkflow").unwrap();
+        assert_eq!(desc.root.problems(), Vec::<String>::new());
+        assert!(desc.to_string().contains("viewFactors { nFacesInCoarsestLevel 300; featureAngle 12.5; } }"), "{desc}");
+        s.execute("workflow.dictionaries", &json!({})).unwrap();
+        assert!(
+            text(&s).contains("nFacesInCoarsestLevel 300;") && text(&s).contains("featureAngle 12.5;"),
+            "{}",
+            text(&s)
+        );
+        // Refused: another region's patch, numbers out of range, a wrong shape.
+        for (params, says) in [
+            (
+                json!({"region": "air", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 3}}),
+                "viewFactors is read only for the patches of the radiation region (vegetation in system/umcfWorkflow)",
+            ),
+            (
+                json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 0}}),
+                "nFacesInCoarsestLevel is a whole number from 1",
+            ),
+            (
+                json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 3, "mergeLevels": 2}}),
+                "viewFactors is {\"nFacesInCoarsestLevel\"",
+            ),
+        ] {
+            let e = s.execute("workflow.patch", &params).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        // Taken away: by its role again.
+        s.execute("workflow.patch", &json!({"region": "vegetation", "patch": "top", "viewFactors": null})).unwrap();
+        s.execute("workflow.dictionaries", &json!({})).unwrap();
+        assert!(text(&s).contains("nFacesInCoarsestLevel 10;"), "{}", text(&s));
+        // A macro for a number: left as it is, noted, the rest written.
+        std::fs::write(dir.join(vf), own.replace("99", "$n")).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["left"], json!([vf]), "{}", out.data);
+        assert!(
+            out.data["notes"].to_string().contains("top/nFacesInCoarsestLevel isn't a plain number"),
+            "{}",
+            out.data
+        );
+        assert_eq!(
+            said(&mut s),
+            [format!(
+                "{vf}: workflow.dictionaries can't set the patches' numbers in it: its top/nFacesInCoarsestLevel isn't a plain number: mend it by hand"
+            )]
+        );
+        // One umcfGui wrote, unchanged since: written whole again (missing: written).
+        std::fs::remove_file(dir.join(vf)).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let how = if version == 8 {
+            "when the scripts don't give it another file (umcfGui's don't)"
+        } else {
+            "when the scripts give it this file (as umcfGui's do)"
+        };
+        assert_eq!(
+            said(&mut s)[0],
+            format!(
+                "{vf}: not there: faceAgglomerate stops without it {how}; workflow.dictionaries writes it from the patches of region vegetation"
+            )
+        );
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["written"], json!([vf]), "{}", out.data);
+        assert!(umcf_model::blocks::untouched(&text(&s)));
+        assert_eq!(said(&mut s), Vec::<String>::new());
+        // A patch's numbers changed since: umcfGui's written again, said so before.
+        s.execute(
+            "workflow.patch",
+            &json!({"region": "vegetation", "patch": "ground", "viewFactors": {"nFacesInCoarsestLevel": 60}}),
+        )
+        .unwrap();
+        assert!(said(&mut s)[0].contains("written by umcfGui otherwise than it writes region vegetation's now"));
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["written"], json!([vf]), "{}", out.data);
+        assert!(text(&s).contains("nFacesInCoarsestLevel 60;\n    featureAngle    0;"), "{}", text(&s));
+        assert!(text(&s).contains("skyPosVector    (0 0 1);"), "{}", text(&s));
+        // The sky against the case's gravity: y up.
+        let g = "FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }\n\
+                 dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n";
+        for r in ["air", "vegetation"] {
+            std::fs::write(dir.join(format!("constant/{r}/g")), g).unwrap();
+        }
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["written"], json!([vf]), "{}", out.data);
+        assert!(text(&s).contains("skyPosVector    (0 1 0);"), "{}", text(&s));
+        // A pattern that may give a patch its numbers: left, noted.
+        std::fs::write(dir.join(vf), "FoamFile { version 2.0; format ascii; class dictionary; object viewFactorsDict; }\n\"gr.*\" { nFacesInCoarsestLevel 500; }\n").unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
+        assert_eq!(out.data["left"], json!([vf]), "{}", out.data);
+        assert!(out.data["notes"].to_string().contains("an entry by pattern"), "{}", out.data);
+        assert!(said(&mut s)[0].contains("an entry by pattern"));
+        // Radiation taken out: the patches' viewFactors aren't read, said so; nothing refused.
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        let rad = d.radiation.take();
+        d.regions.iter_mut().find(|r| r.name == "vegetation").unwrap().patches[1].view_factors =
+            Some(umcf_model::view_factors::Agglomeration { faces: 60, feature_angle: 0.0 });
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        assert_eq!(
+            said(&mut s),
+            [
+                "system/umcfWorkflow: region vegetation: viewFactors of patch ground aren't read, as it isn't the radiation region (there is none): workflow.patch with viewFactors null takes them away"
+            ]
+        );
+        s.execute("workflow.dictionaries", &Value::Null).unwrap();
+        // A patch's viewFactors laid out by hand: its numbers set in it, its comment kept.
+        d.radiation = rad;
+        let text = d.write();
+        let line = text.lines().find(|l| l.trim_start().starts_with("top") && l.contains("role sky")).unwrap();
+        let hand = "top\n{\n    role sky;\n    partner ( air top );\n    viewFactors\n    {\n        // tuned\n        nFacesInCoarsestLevel 70;\n    }\n}";
+        std::fs::write(dir.join("system/umcfWorkflow"), text.replace(line, hand)).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        s.execute(
+            "workflow.patch",
+            &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 80, "featureAngle": 5}}),
+        )
+        .unwrap();
+        let w = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string();
+        assert!(
+            w.contains("// tuned") && w.contains("nFacesInCoarsestLevel 80;") && w.contains("featureAngle 5;"),
+            "{w}"
+        );
+        // One that doesn't read (another key): refused, left as it is.
+        let w = w.replace("// tuned", "mergeLevels 2;");
+        std::fs::write(dir.join("system/umcfWorkflow"), &w).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let e = s
+            .execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 90, "featureAngle": 5}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("its viewFactors in system/umcfWorkflow holds another key (mergeLevels)"), "{e}");
+        assert_eq!(s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string(), w);
+        // A number out of range there: set over (nothing else lost).
+        std::fs::write(
+            dir.join("system/umcfWorkflow"),
+            w.replace("mergeLevels 2;", "").replace("nFacesInCoarsestLevel 80;", "nFacesInCoarsestLevel 0;"),
+        )
+        .unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        s.execute(
+            "workflow.patch",
+            &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 90, "featureAngle": 5}}),
+        )
+        .unwrap();
+        let (d, problems) = s.case().unwrap().description().unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let top = d.region("vegetation").unwrap().patches.iter().find(|p| p.name == "top").unwrap();
+        assert_eq!(top.view_factors, Some(umcf_model::view_factors::Agglomeration { faces: 90, feature_angle: 5.0 }));
+        // A number twice in it: refused, kept.
+        let twice = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string().replacen(
+            "featureAngle 5;",
+            "featureAngle 5; featureAngle 6;",
+            1,
+        );
+        std::fs::write(dir.join("system/umcfWorkflow"), &twice).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let e = s
+            .execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 95}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("holds featureAngle given twice"), "{e}");
+        assert_eq!(s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string(), twice);
+        let w = twice.replacen("featureAngle 5; featureAngle 6;", "featureAngle 5;", 1);
+        std::fs::write(dir.join("system/umcfWorkflow"), &w).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        // A macro for it: refused, kept.
+        let w = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string();
+        let a = w.find("viewFactors\n").unwrap();
+        let b = a + w[a..].find('}').unwrap() + 1;
+        let w = format!("{}viewFactors $vf;{}", &w[..a], &w[b..]);
+        std::fs::write(dir.join("system/umcfWorkflow"), &w).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let e = s
+            .execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 90}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("holds `$vf`"), "{e}");
+        assert_eq!(s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string(), w);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners() {
     use umcf_model::description::{PatchDesc, Role};
     use umcf_model::workflow::RegionStep;
@@ -4912,12 +5180,22 @@ fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = Session::with_backup(".umcfgui/backup/test");
         s.execute("case.new", &canyon_params(&dir, version)).unwrap();
-        // Nothing to write while no region's steps run changeDictionary.
+        // Nothing to write while no region's steps run changeDictionary, and the radiation
+        // region has no patches yet: noted.
         let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
-        assert!(out.message.starts_with("no region's mesh or steps"), "{}", out.message);
+        assert!(out.message.starts_with("nothing to write"), "{}", out.message);
+        assert!(
+            out.data["notes"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("the radiation region vegetation describes no patch in system/umcfWorkflow"),
+            "{}",
+            out.data
+        );
         // The canyon's coupling, as workflow.import reads it from a case.
         let (mut d, _) = s.case().unwrap().description().unwrap();
         let patch = |name: &str, role: Role, partner: Option<(&str, &str)>| PatchDesc {
+            view_factors: None,
             name: name.into(),
             role: Some(role),
             partner: partner.map(|(r, p)| (r.into(), p.into())),
@@ -4946,7 +5224,19 @@ fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
         s.execute("case.open", &json!({ "path": dir.to_str().unwrap() })).unwrap();
         let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
-        assert_eq!(out.data["written"].as_array().unwrap().len(), 3, "{}", out.data);
+        assert_eq!(out.data["written"].as_array().unwrap().len(), 4, "{}", out.data);
+        // The radiation region's viewFactorsDict, where the version's faceAgglomerate reads it,
+        // each patch by its role.
+        let vf = if version == 8 { "constant/vegetation/viewFactorsDict" } else { "system/vegetation/viewFactorsDict" };
+        assert_eq!(out.data["written"][3], json!(vf), "{}", out.data);
+        let vf = s.case().unwrap().dict(vf).unwrap().to_string();
+        for (patch, faces) in [("ground", 50), ("air_to_street", 1000), ("air_to_vegetation", 10)] {
+            assert!(
+                vf.contains(&format!("{patch}\n{{\n    nFacesInCoarsestLevel {faces};\n    featureAngle    10;\n}}")),
+                "{vf}"
+            );
+        }
+        assert!(vf.contains("skyPosVector    (0 0 1);") && umcf_model::blocks::untouched(&vf), "{vf}");
         let text = |s: &Session, r: &str| {
             s.case().unwrap().dict(&format!("system/{r}/changeDictionaryDict")).unwrap().to_string()
         };
@@ -4985,7 +5275,7 @@ fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners
         }
         // Again: nothing to write.
         let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
-        assert_eq!(out.data["unchanged"].as_array().unwrap().len(), 3, "{}", out.data);
+        assert_eq!(out.data["unchanged"].as_array().unwrap().len(), 4, "{}", out.data);
         // A partner changed: one umcfGui wrote is written over without replace.
         s.execute(
             "workflow.patch",
@@ -5352,8 +5642,9 @@ fn each_create_patch_dict_is_written_from_the_patches_made_of_others() {
             said(&mut s)[0]
                 .starts_with("system/umcfWorkflow: the createPatchDicts can't be written from the description")
         );
+        // The radiation region has its viewFactorsDict to write: asked for, the same refusal.
         let e = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap_err().to_string();
-        assert!(e.contains("run none of changeDictionary, createPatch, topoSet or setSet"), "{e}");
+        assert!(e.contains("patch air_to_vegetation of region vegetation is made by createPatch (from)"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

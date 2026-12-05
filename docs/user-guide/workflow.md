@@ -136,7 +136,8 @@ for its OpenFOAM version, the dictionaries the scripts' steps read that carry on
 types. So far those are each region's `system/<region>/changeDictionaryDict`, for a region whose
 steps run `changeDictionary`, the `createPatchDict`s ([below](#the-createpatchdicts)) and the
 files that make the cell zones, `topoSetDict`s and OpenFOAM-8's `setSet` batches
-([below](#the-cell-zones)) (the others of [gaps](../gaps.md) row 4 follow). The `changeDictionaryDict` types the
+([below](#the-cell-zones)), and the radiation region's `viewFactorsDict`
+([below](#the-view-factors)) (the others of [gaps](../gaps.md) row 4 follow). The `changeDictionaryDict` types the
 patches by their roles and points them at their partners, as the
 [coupling rules](../case-requirements.md#coupling-rules) say:
 
@@ -395,6 +396,60 @@ each of the 32 files are written back as they were. On the street canyon with ve
 `topoSetDict`, which the vegetation's split reads too; OpenFOAM-12's four `topoSetDict`s) makes
 the same meshes, cell zones included, byte for byte in both versions.
 
+### The view factors
+
+`faceAgglomerate` coarsens each patch of the radiation region before `viewFactorsGen` computes
+the view factors between the coarse faces, as the region's `viewFactorsDict` says: a
+dictionary per patch with `nFacesInCoarsestLevel` (the faces left at the coarsest level) and
+`featureAngle` (in degrees; 0 when it isn't there). A patch without an entry, of its own or by pattern, isn't coarsened at
+all, which makes `viewFactorsGen` and the run slow and large (`case.view-factors`, in
+[the checks](checks.md)). `workflow.dictionaries` writes it where OpenFOAM reads it:
+
+| | OpenFOAM-8 | OpenFOAM-12 |
+|---|---|---|
+| `viewFactorsDict` | `constant/<radiation region>/` (`faceAgglomerate`, `viewFactorsGen` and `solarRayTracingGen`) | `system/<radiation region>/` (`viewFactorsGen`, `solarRayTracingGen`, and `faceAgglomerate` through the `-dict` the scripts give it) |
+
+Each patch of the radiation region gets its `viewFactors` from the description
+(`workflow.patch`), else the numbers the street canyon tutorial gives its role:
+
+| role | `nFacesInCoarsestLevel` | `featureAngle` |
+|---|---|---|
+| `coupled` (a wall facing a solid) | 1000 | 10 |
+| `top` | 20 | 10 |
+| `inlet`, `outlet`, `side`, `sky`, `canopy` | 10 | 10 |
+| `ground`, `interior`, `bottom`, none | 50 | 10 |
+
+A missing file, or one umcfGui wrote and nobody edited since, is written whole, with the
+tutorial's other entries (`writeFacesAgglomeration true`, `writeViewFactorMatrix true`,
+`debug 1`, `dumpRays false`, `maxDynListLength 10000000`), and `skyPosVector`, which
+`solarRayTracingGen` needs: straight up, against the gravity of the radiation region (else of a
+fluid region, else `constant/g`; `(0 1 0)` for the street canyons' `g (0 -9.81 0)`, `(0 0 1)`
+when none reads).
+
+The case's own file is edited in place instead, with or without `replace` (which doesn't apply
+to it): each described patch's two numbers set, everything else kept (comments, the other
+entries, a patch's other keys such as `mergeLevels`). It is left as it is, noted, when that
+would lose something or set numbers OpenFOAM doesn't read: a patch's entry that isn't a
+dictionary, holds a number that isn't plain (a macro `$n`, units `10 [deg]`, `#calc`) or holds a macro or directive itself
+(`$defaults;`); a patch with two entries (OpenFOAM merges or replaces them) or a number twice in its entry;
+a patch whose entry is a pattern (`"roof.1"`, which matches `roofX1` too); a macro or directive at the top
+(`#include`, `#remove`), which may give or change any patch's entry; and a patch without an
+entry of its own when an entry by pattern (`"air_to_.*"`) may give it one, which one of its own
+would override. A radiation region not described, or without patches yet (the case isn't
+meshed), is noted and gets none.
+
+`workflow.import` reads each patch's numbers from the case's file; a patch with no plain entry
+of its own (one by pattern only, or with a macro in it) is noted and gets its role's. Writing it
+again therefore changes nothing for the patches read; a patch noted gets an entry of its own
+with its role's numbers, unless the file is one `workflow.dictionaries` leaves as it is (above:
+a pattern that may give it one, a macro in its entry or at the top, two entries, …). On the street
+canyons (both versions) and the three 3×3 cases every patch is read and nothing changes. The street canyons have no mesh, so their description lists only the patches their
+scripts name: editing in place keeps the entries of the others.
+
+In OpenFOAM-12 `faceAgglomerate` reads the file its `-dict` names: the scripts umcfGui writes
+give it the region's; a case's own script that gives it another file, or none
+(`system/viewFactorsDict`), coarsens by that one instead.
+
 ## The workflow description
 
 The workflow is also kept in the case itself, as `system/umcfWorkflow`: an OpenFOAM-style
@@ -403,7 +458,8 @@ each patch with its role and partner, the radiation pre-processing and the solve
 first piece of [the common workflow](../common-workflow.md): the scripts are written from it
 (`workflow.scripts`, [above](#writing-the-scripts)), and so are the dictionaries that only carry
 names and types (`workflow.dictionaries`, [above](#writing-the-dictionaries); so far each
-region's `changeDictionaryDict`, the `createPatchDict`s and the files that make the cell zones).
+region's `changeDictionaryDict`, the `createPatchDict`s, the files that make the cell zones and
+the radiation region's `viewFactorsDict`).
 
 ```c++
 version     12;
@@ -472,6 +528,7 @@ settings
 | `partner` | the region and patch a coupled patch is mapped to |
 | `from` | the patches `createPatch` makes the patch of, as its dictionary has them: a bare name one patch (`( defaultFaces )`), a quoted one a pattern (`( "region1_to_.*" )`), without quotes, backslashes, braces or spaces inside and a pattern OpenFOAM compiles; in the [`createPatchDict`](#the-createpatchdicts) its region's mesh or steps read. A patch another of its region is made of (by name) isn't renamed with `workflow.patch` (refused: change the `from` first) |
 | `type` | the type `createPatch` makes it of, over the one its role gives (`wall` for a plain wall without a partner, as the street canyons' `buildings`); read only with `from`; not a mapped type, which `changeDictionary` gives from the role and partner. |
+| `viewFactors` | a patch of the radiation region: how `faceAgglomerate` coarsens it, `{ nFacesInCoarsestLevel 1000; featureAngle 10; }` (a whole number from 1, degrees, 0 when left out), written into the region's [`viewFactorsDict`](#the-view-factors); without it, its role's. On another region's patch (radiation moved or taken out) it is kept but not read, and the case check `workflow.view-factors` says so. `workflow.patch` sets the numbers in one laid out by hand, its comments kept, and refuses one that holds what setting it would lose (another key such as `mergeLevels`, a key given twice, a macro or directive in it or for it); `null` takes the whole entry away |
 | `materials` | a solid region's materials, in the order of its `buildingMaterials`: each the name of the cell zone built of it, with its `model` (`buildingMaterialModel`); the coefficients stay in the region's `transportProperties` |
 | `zones` | the region's [cell zones](#the-cell-zones), in the order they are made: each a box (`min`, `max`) or a closed surface of `constant/triSurface` with the points outside it (`surface`, `outside`), written into the `topoSetDict` (or `setSet` batch) its steps read, and the one a split from it reads |
 | `radiation` | the region the view factors and solar ray tracing are computed on, and the one `calcLAI` runs on |
@@ -1353,7 +1410,7 @@ its comments kept.
 | Command | What |
 |---|---|
 | `workflow.region` | `region` with `kind` (`fluid`, `solid` or `vegetation`) adds the region or gives it that kind (an empty `materials { }` goes when a solid becomes another kind); with `remove: true` it is taken out, and what still names it (coupled patches, regions meshed from its [background](#background), the radiation) is listed. A solid with materials stays one |
-| `workflow.patch` | `region`, `patch` and any of `role`, `partner` (`{"region": "street", "patch": "top"}`), `from` (`["defaultFaces"]`: names, and patterns, a name that isn't a plain word quoted for it, `"\"region.1\""` given quoted; none with a quote, backslash, brace or space inside, nor a pattern that may not compile; at most 64), `type` (not a mapped one; only with `from`, which isn't taken away while it is there) and `name`. `null` takes a role, partner, `from` or `type` away; a patch the region doesn't list is added. A new name is followed by the region's [blocks](#blocks) and the partners that named the patch (its own too, when it is coupled to itself, unless the same call sets or takes away its partner) |
+| `workflow.patch` | `region`, `patch` and any of `role`, `partner` (`{"region": "street", "patch": "top"}`), `from` (`["defaultFaces"]`: names, and patterns, a name that isn't a plain word quoted for it, `"\"region.1\""` given quoted; none with a quote, backslash, brace or space inside, nor a pattern that may not compile; at most 64), `type` (not a mapped one; only with `from`, which isn't taken away while it is there), `viewFactors` (`{"nFacesInCoarsestLevel": 1000, "featureAngle": 10}`, the radiation region's patches only) and `name`. `null` takes a role, partner, `from`, `type` or `viewFactors` away; a patch the region doesn't list is added. A new name is followed by the region's [blocks](#blocks) and the partners that named the patch (its own too, when it is coupled to itself, unless the same call sets or takes away its partner) |
 | `workflow.material` | `region` (a solid), `material` (the name of its cell zone) and `model` (its `buildingMaterialModel`, or `null`), or `remove: true` |
 | `workflow.zone` | `region`, `zone` and its cells: `min` and `max` (a box), or `surface` and `outside` (a closed surface and the points outside it; one point may be given as `[x, y, z]`), a zone described already keeping what isn't given of the same kind; or `remove: true`. The zone's entry is written whole, on one line: a comment inside it isn't kept (those around it are), and a zone whose entry holds another key than `min`, `max`, `surface` and `outside`, a key given twice, a macro or directive (in a value too), or a value without a key, is refused, naming it; a new one goes last ([the cell zones](#the-cell-zones)) |
 
