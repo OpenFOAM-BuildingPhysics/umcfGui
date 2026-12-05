@@ -192,6 +192,7 @@ pub fn make(spec: &NewCase) -> Result<Made> {
                 blocks: None,
                 mesh_box: None,
                 snappy: None,
+                zones: Vec::new(),
             })
             .collect(),
         features: false,

@@ -90,6 +90,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
         }
     }
     let zones = o.case.dict(&sp.dict).map(zones_made);
+    let case_regions: Vec<String> = o.case.regions.iter().map(|r| r.name.clone()).collect();
     let r = o.case.describe_split(region, &sp)?;
     let others: Vec<&str> = zones.iter().flatten().map(String::as_str).filter(|z| *z != zone).collect();
     let note = match &zones {
@@ -99,8 +100,32 @@ fn split(s: &mut Session, p: &Value) -> Result<Outcome, Error> {
             sp.dict,
             others.join(", ")
         ),
-        Some(_) => format!("; {} doesn't make the cell zone {zone}", sp.dict),
-        None => format!("; the case has no {}", sp.dict),
+        // Other zones there: a file workflow.dictionaries leaves as it is (it would lose them).
+        // umcfGui's own, unedited: workflow.dictionaries writes it again from the zones.
+        Some(_)
+            if !others.is_empty()
+                && !o.case.dict(&sp.dict).is_some_and(|d| umcf_model::blocks::untouched(&d.to_string())) =>
+        {
+            format!(
+                "; {} doesn't make the cell zone {zone} but others ({}), which workflow.dictionaries leaves as they are: make only {zone} there by hand, or give the split a file of its own (dict)",
+                sp.dict,
+                others.join(", ")
+            )
+        }
+        Some(_) => format!(
+            "; {} doesn't make the cell zone {zone} (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+            sp.dict, sp.of
+        ),
+        None => match umcf_model::topo_set::unread(&umcf_model::topo_set::in_case(&sp.dict), &case_regions) {
+            Some(why) => format!(
+                "; the case has no {}, and workflow.dictionaries doesn't write it there ({why}): give the split a file in system/ (dict)",
+                sp.dict
+            ),
+            None => format!(
+                "; the case has no {} (workflow.zone describes the zone in region {}, workflow.dictionaries writes the file)",
+                sp.dict, sp.of
+            ),
+        },
     };
     // The zones offered are what can be read; the scripts need them all told.
     let unclear = if o.case.dict(&sp.dict).is_some_and(|d| zones_told(d).is_none()) {

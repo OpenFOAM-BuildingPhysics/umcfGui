@@ -53,6 +53,9 @@ pub struct Workflow {
     /// would split those off too, writing their meshes over `constant/<zone>`). Filled by
     /// [`crate::Case::workflow`] and [`crate::description::Description::scripts`].
     pub split_zones: Vec<(String, DictZones)>,
+    /// The split regions whose file umcfGui wrote (unedited since): `workflow.dictionaries`
+    /// writes it again from the zones, so what it says of the file's zones is advice for that.
+    pub split_generated: Vec<String>,
     serial_agglomerate: Vec<Unmatched>,
     parallel_agglomerate: bool,
 }
@@ -1085,7 +1088,16 @@ impl Workflow {
         }
         match self.split_zones.iter().find(|(r, _)| r == region).map(|(_, z)| z) {
             Some(DictZones::Missing) => {
-                return Err(format!("{} isn't there: the zone {zone} can't be made", sp.dict));
+                return Err(match crate::topo_set::unread(&crate::topo_set::in_case(&sp.dict), &self.case_regions) {
+                    Some(why) => format!(
+                        "{} isn't there: the zone {zone} can't be made, and workflow.dictionaries doesn't write it there ({why}): give the split a file in system/ (mesh.split, dict)",
+                        sp.dict
+                    ),
+                    None => format!(
+                        "{} isn't there: the zone {zone} can't be made (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+                        sp.dict, sp.of
+                    ),
+                });
             }
             Some(DictZones::Unclear) => {
                 return Err(format!(
@@ -1094,10 +1106,29 @@ impl Workflow {
                 ));
             }
             Some(DictZones::Made(made)) if !made.iter().any(|z| z == zone) => {
-                return Err(format!(
-                    "{} doesn't make the cell zone {zone}: splitMeshRegions would split nothing off; make {zone} there",
-                    sp.dict
-                ));
+                return Err(if made.is_empty() {
+                    format!(
+                        "{} doesn't make the cell zone {zone}: splitMeshRegions would split nothing off; make {zone} there (workflow.zone describes it in region {}, workflow.dictionaries writes the file)",
+                        sp.dict, sp.of
+                    )
+                } else {
+                    // Other zones there: the case's own file workflow.dictionaries leaves as it
+                    // is; umcfGui's it writes again.
+                    if self.split_generated.iter().any(|r| r == region) {
+                        format!(
+                            "{} doesn't make the cell zone {zone} but others ({}): splitMeshRegions would split nothing off; workflow.dictionaries writes it again from the zones of region {} (workflow.zone describes {zone} there)",
+                            sp.dict,
+                            made.join(", "),
+                            sp.of
+                        )
+                    } else {
+                        format!(
+                            "{} doesn't make the cell zone {zone} but others ({}), which workflow.dictionaries leaves as they are: make only {zone} there by hand, or give the split a file of its own (mesh.split, dict)",
+                            sp.dict,
+                            made.join(", ")
+                        )
+                    }
+                });
             }
             _ => {}
         }

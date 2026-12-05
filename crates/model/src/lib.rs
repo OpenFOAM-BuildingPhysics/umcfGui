@@ -60,6 +60,7 @@ pub mod settings;
 pub mod snappy;
 pub mod snappy_import;
 pub mod tables;
+pub mod topo_set;
 pub mod workflow;
 
 pub use controls::Controls;
@@ -82,6 +83,13 @@ pub enum Error {
     BadFile(String),
     #[error("{0} is one of the case's dictionaries: it is edited entry by entry, not replaced")]
     IsDict(String),
+    /// A file put by a command under another path that names the same file (through a linked
+    /// directory or file), put or saved already this session: two entries for one file would save
+    /// one over the other. Known for the files the open listed (a new file's two paths aren't
+    /// told apart; the save then stops at the second as changed on disk); one saved stays known
+    /// for the session, an undo too.
+    #[error("{path} is the same file as {other}, put already: put it as {other}")]
+    SameFile { path: String, other: String },
     #[error("{0} is a symbolic link: writing it would write the file it points to")]
     IsLink(String),
     #[error("{0} is there already: give replace to write over it")]
@@ -610,6 +618,9 @@ pub struct Case {
     files: BTreeMap<String, Arc<Document>>,
     /// Files that are not dictionaries, as commands wrote them.
     raw: BTreeMap<String, RawFile>,
+    /// The files of the dictionaries' directories that didn't read as one (a `setSet` batch), as
+    /// the open found them ([`Case::text`]).
+    texts: BTreeMap<String, Arc<Vec<u8>>>,
     /// Paths that are the same file as a loaded one (a symlinked dictionary): path → that one.
     aliases: BTreeMap<String, String>,
     /// The number of the workflow description put whole ([`Case::put_description`], new or
@@ -744,6 +755,10 @@ impl Case {
             dirs.push(format!("constant/{r}"));
         }
         let mut files = BTreeMap::new();
+        let mut texts = BTreeMap::new();
+        // The text of the files in system/ that don't load as dictionaries (setSet batches): at
+        // most this much in all; past it, one is said not to be read.
+        let mut texts_left: u64 = options.dict_bytes.saturating_mul(4);
         let mut disk = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         let mut identities: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
@@ -802,7 +817,17 @@ impl Case {
                         disk.insert(rel.clone(), OnDisk { bytes: Arc::new(bytes), doc: Arc::clone(&doc) });
                         files.insert(rel, doc);
                     }
-                    Err(e) => notes.push(note(Severity::Warning, &rel, format!("not a dictionary, not editable: {e}"))),
+                    Err(e) => {
+                        notes.push(note(Severity::Warning, &rel, format!("not a dictionary, not editable: {e}")));
+                        // Text only (Case::text gives no other): a binary file doesn't use the budget.
+                        if dir.starts_with("system")
+                            && std::str::from_utf8(&bytes).is_ok()
+                            && let Some(rest) = texts_left.checked_sub(bytes.len() as u64)
+                        {
+                            texts_left = rest;
+                            texts.insert(rel, Arc::new(bytes));
+                        }
+                    }
                 }
             }
         }
@@ -916,6 +941,7 @@ impl Case {
             paths,
             files,
             raw: BTreeMap::new(),
+            texts,
             aliases,
             description_put: 0,
             results: Vec::new(),
@@ -1048,6 +1074,9 @@ impl Case {
         // go to the workflow, which writes no split for a dictionary that makes others too.
         for m in &mut wf.meshes {
             let workflow::MeshBuild::Split(sp) = &mut m.build else { continue };
+            if self.dict(&sp.dict).is_some_and(|d| blocks::untouched(&d.to_string())) {
+                wf.split_generated.push(m.region.clone());
+            }
             match self.dict(&sp.dict).map(workflow::zones_told) {
                 Some(Some(made)) => {
                     if !sp.zone.as_ref().is_some_and(|z| made.contains(z)) {
@@ -1257,6 +1286,25 @@ impl Case {
         Ok(fs.read(rel, MAX_FILE_BYTES)?.map(Arc::new))
     }
 
+    /// The text of a file that isn't a dictionary, such as a `setSet` batch: as a command put it,
+    /// else as the open read it, which keeps those directly in `system/` and each region's
+    /// `system/<region>/` (up to a total size); a dictionary's as the case holds it. `None` when
+    /// the case holds no such file (not there, too large, past the total, elsewhere, or not read),
+    /// or it isn't UTF-8.
+    pub fn text(&self, rel: &str) -> Option<String> {
+        // As a command put it, under this path or another naming the same file (a link).
+        let key = self.resolve(rel);
+        let put = self.raw.get(rel).or_else(|| self.raw.iter().find(|(k, _)| self.resolve(k) == key).map(|(_, f)| f));
+        if let Some(f) = put {
+            return String::from_utf8(f.bytes.to_vec()).ok();
+        }
+        if let Some(doc) = self.dict(rel) {
+            return Some(doc.to_string());
+        }
+        // A link to another such file: the one read.
+        self.texts.get(self.resolve(rel)).and_then(|b| String::from_utf8(b.to_vec()).ok())
+    }
+
     /// The bytes [`Case::put_file`] last put at `rel` (saved or not), without reading the disk;
     /// `None` when no command wrote that file, so it is as on disk. Two calls return the same
     /// `Arc` until the file is put again: a cheap test of whether it changed.
@@ -1286,19 +1334,39 @@ impl Case {
     }
 
     /// Sets the bytes of a file that is not a dictionary; [`Case::save`] writes it. A change to
-    /// a file the case doesn't hold yet is based on what is on disk at `rel` now (what
-    /// [`Case::file`] returned); the save refuses if that changed in the meantime. At most
-    /// [`MAX_FILE_BYTES`].
+    /// a file the case doesn't hold yet is based on its text as the open kept it ([`Case::text`]),
+    /// else on what is on disk at `rel` now (what [`Case::file`] returned); the save refuses if
+    /// that changed in the meantime. At most [`MAX_FILE_BYTES`]. Refused ([`Error::SameFile`])
+    /// under a second path naming a file put or saved already this session.
     pub fn put_file(&mut self, fs: &dyn CaseFs, rel: &str, bytes: Vec<u8>) -> Result<()> {
         self.puttable(rel)?;
         // A whole new file, not an edit of the one there: a link (to a field, another surface,
         // nothing) would carry it to another file.
         unlinked(fs, rel)?;
+        // Put or saved this session under another path naming the same file: refused (one
+        // entry per file, or the save would write one over the other).
+        let key = self.resolve(rel);
+        let other = |k: &String| k != rel && self.resolve(k) == key;
+        let found = self
+            .raw
+            .keys()
+            .find(|k| other(k))
+            .cloned()
+            .or_else(|| lock(&self.disk).raw.keys().find(|k| other(k)).cloned());
+        if let Some(other) = found {
+            return Err(Error::SameFile { path: rel.to_string(), other });
+        }
+        // Based on the file as the case read it, where it kept its text (what a command decided
+        // from): one changed on disk since is a conflict when the case is saved, not written over.
         let base = match self.raw.get(rel) {
             Some(f) => f.base,
             None => match self.saved_over(rel) {
                 Some((_, f)) => Some(f),
-                None => fs.read(rel, MAX_FILE_BYTES)?.map(|b| fingerprint(&b)),
+                // Through a linked directory too: the text kept under the path the case names it by.
+                None => match self.texts.get(self.resolve(rel)) {
+                    Some(b) => Some(fingerprint(b)),
+                    None => fs.read(rel, MAX_FILE_BYTES)?.map(|b| fingerprint(&b)),
+                },
             },
         };
         self.put_based(rel, bytes, base)?;

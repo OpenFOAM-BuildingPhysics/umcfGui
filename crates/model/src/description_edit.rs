@@ -486,6 +486,121 @@ impl Case {
         Ok(EditReport::default())
     }
 
+    /// Gives `region` of the description the cell zone `zone` (its entry in `zones`, written
+    /// whole), a new one going last: the order is the one the zones are made in. Refused for a
+    /// zone that isn't right ([`crate::topo_set::CellZone::problem`]).
+    pub fn describe_zone(&mut self, region: &str, zone: &crate::topo_set::CellZone) -> Result<EditReport> {
+        name("region", region)?;
+        name("zone", &zone.name)?;
+        if let Some(p) = zone.problem() {
+            return Err(refuse(format!("zone {} {p}", zone.name)));
+        }
+        let doc = self.editable()?;
+        if !once(doc, &["regions", region])? {
+            return Err(refuse(format!("region {region} is not in {PATH}: describe it first")));
+        }
+        if once(doc, &["regions", region, "zones"])?
+            && doc.get(&["regions", region, "zones"]).is_some_and(|e| e.dict().is_none())
+        {
+            return Err(refuse(format!(
+                "{PATH}: `regions/{region}/zones` is not a dictionary: mend the file by hand first"
+            )));
+        }
+        let there = once(doc, &["regions", region, "zones", &zone.name])?;
+        // The entry is written whole: what it holds besides min, max, surface and outside (another
+        // key, a macro, a directive, a value without a key) would be lost: refused, named.
+        if let Some(e) = doc.get(&["regions", region, "zones", &zone.name]) {
+            let mut other: Vec<String> = Vec::new();
+            match e.dict() {
+                Some(old) => {
+                    let mut seen: Vec<&str> = Vec::new();
+                    for item in &old.items {
+                        match item {
+                            // A kept key's value with a macro or directive in it, or a key given
+                            // twice: lost too.
+                            umcf_foam_dict::Item::Entry(x)
+                                if ["min", "max", "surface", "outside"].contains(&x.key()) =>
+                            {
+                                if let Some(n) = x.value.iter().map(Node::compact).find(|t| t.contains(['$', '#'])) {
+                                    // A long value (an outside list) shortened.
+                                    let n = match n.char_indices().nth(60) {
+                                        Some((at, _)) => format!("{} …", &n[..at]),
+                                        None => n,
+                                    };
+                                    other.push(format!("`{} {n}`", x.key()));
+                                } else if seen.contains(&x.key()) {
+                                    other.push(format!("a second `{}`", x.key()));
+                                }
+                                seen.push(x.key());
+                            }
+                            umcf_foam_dict::Item::Entry(x) => other.push(format!("`{}`", x.key())),
+                            umcf_foam_dict::Item::Directive { name, .. } | umcf_foam_dict::Item::Macro { name, .. } => {
+                                other.push(format!("`{}`", name.text))
+                            }
+                            umcf_foam_dict::Item::Value(_) => other.push("a value without a key".into()),
+                        }
+                    }
+                }
+                // Not a dictionary: a macro or directive standing for one is lost too.
+                None => {
+                    if let Some(n) = e.value.iter().map(Node::compact).find(|t| t.contains(['$', '#'])) {
+                        other.push(format!("`{n}`"));
+                    }
+                }
+            }
+            if !other.is_empty() {
+                let last = other.pop().unwrap_or_default();
+                let what = if other.is_empty() { last } else { format!("{} and {last}", other.join(", ")) };
+                return Err(refuse(format!(
+                    "zone {} of region {region} holds {what}, which the edit would lose: mend it in {PATH} by hand",
+                    zone.name
+                )));
+            }
+        }
+        // A new one past the most a region describes: refused (the description wouldn't read).
+        let count = doc.get(&["regions", region, "zones"]).and_then(|e| e.dict()).map_or(0, |z| z.entries().count());
+        if !there && count >= crate::topo_set::MAX_ZONES {
+            return Err(refuse(format!(
+                "region {region} describes {count} zones, the most it may: take one out first (workflow.zone with remove)"
+            )));
+        }
+        self.set_inline(PATH, &["regions", region, "zones", &zone.name], &zone.body())?;
+        Ok(EditReport { added: !there, ..EditReport::default() })
+    }
+
+    /// Takes the cell zone `zone` out of `region` of the description. A region split from it
+    /// by that zone is listed (its split then takes out a zone nothing makes).
+    pub fn undescribe_zone(&mut self, region: &str, zone: &str) -> Result<EditReport> {
+        name("region", region)?;
+        name("zone", zone)?;
+        let doc = self.editable()?;
+        if !once(doc, &["regions", region, "zones", zone])? {
+            return Err(refuse(format!("region {region} has no zone {zone} in {PATH}")));
+        }
+        self.remove(PATH, &["regions", region, "zones", zone])?;
+        // An empty `zones { }` goes with its last zone.
+        if self
+            .editable()?
+            .get(&["regions", region, "zones"])
+            .and_then(|e| e.dict())
+            .is_some_and(|d| d.items.is_empty())
+        {
+            self.remove(PATH, &["regions", region, "zones"])?;
+        }
+        let mut dangling = Vec::new();
+        if let Some((d, _)) = self.description() {
+            for r in &d.regions {
+                if let Some(MeshBuild::Split(sp)) = &r.mesh
+                    && sp.of == region
+                    && sp.zone.as_deref() == Some(zone)
+                {
+                    dangling.push(format!("{}/mesh (split by zone {zone})", r.name));
+                }
+            }
+        }
+        Ok(EditReport { dangling, ..EditReport::default() })
+    }
+
     /// Gives `region` of the description the grid of blocks `grid` (its `blocks` entry). Each key
     /// of the entry is set on its own, and only when it changes, so the comments and layout of
     /// the others stay; a key the grid leaves out (no missing blocks, say) is taken out. The

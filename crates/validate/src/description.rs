@@ -18,6 +18,7 @@ const SPLIT: &str = "workflow.split";
 const SNAPPY: &str = "workflow.snappy";
 const CHANGE: &str = "workflow.change-dictionary";
 const CREATE: &str = "workflow.create-patch";
+const TOPO: &str = "workflow.topo-set";
 
 pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
     let Some((d, problems)) = case.description() else { return };
@@ -148,6 +149,167 @@ pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
     features(case, &d, out);
     if problems.is_empty() {
         create_patch(case, &d, out);
+        topo_set(case, &d, out);
+    }
+}
+
+/// `workflow.topo-set`: each file that makes cell zones the description's steps and splits read
+/// (`system/<region>/topoSetDict`, OpenFOAM-8's `setSet` batch, a split's `topoSet -dict`),
+/// against what `workflow.dictionaries` writes from the regions' `zones`
+/// ([`umcf_model::topo_set`]): one that can't be written, one missing or that doesn't read, one
+/// umcfGui wrote that isn't what it writes now, and the case's own where it makes the zones
+/// otherwise ([`umcf_model::topo_set::differences`]) or holds what the zones can't say; and a
+/// region with zones that no file makes.
+fn topo_set(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
+    use umcf_model::topo_set as ts;
+    let Some(version) = d.version.or(case.layout.version) else { return };
+    let targets = match ts::targets(d, version, None) {
+        Ok(t) => t,
+        Err(e) => {
+            out.push(Diagnostic::new(
+                Level::Warning,
+                TOPO,
+                PATH,
+                format!("the topoSetDicts and setSet batches can't be written from the description: {e}"),
+            ));
+            return;
+        }
+    };
+    for (r, zones) in ts::unmade(d) {
+        out.push(
+            Diagnostic::new(
+                Level::Warning,
+                TOPO,
+                PATH,
+                format!(
+                    "region {r}: {} {} made by no file: its steps run neither topoSet nor setSet, and no region is split from it by {}",
+            if zones.len() == 1 { "zone" } else { "zones" },
+            zones.join(", "),
+            if zones.len() == 1 { "it" } else { "them" }
+                ),
+            )
+            .region(&r),
+        );
+    }
+    let case_regions: Vec<String> = case.regions.iter().map(|r| r.name.clone()).collect();
+    // A zone file on the path of another dictionary the description writes.
+    let generated = ts::other_dictionaries(d);
+    for (path, batch) in ts::zone_files(d, version).into_iter().filter(|(p, _)| generated.contains(p)) {
+        out.push(Diagnostic::new(
+            Level::Warning,
+            TOPO,
+            &path,
+            format!(
+                "{} reads it for cell zones, and another step reads it as its dictionary, which workflow.dictionaries writes: give each its own file (workflow.dictionaries refuses until then)",
+                if batch { "setSet" } else { "topoSet" }
+            ),
+        ));
+    }
+    for (split, of, file) in ts::unsplit(d) {
+        let readers = ts::readers(d, version, &file);
+        let steps = if readers.is_empty() {
+            String::new()
+        } else {
+            format!(", nor for the steps of region {} reading it too", readers.join(", "))
+        };
+        out.push(
+            Diagnostic::new(
+                Level::Warning,
+                TOPO,
+                &file,
+                format!(
+                    "region {split} is split from region {of} by a cell zone region {of} doesn't describe: workflow.dictionaries doesn't write this file for the split{steps} (workflow.import reads the zones, or workflow.zone describes them)"
+                ),
+            )
+            .region(&split),
+        );
+    }
+    for t in &targets {
+        let regions = t.regions.join(", ");
+        let whose = if t.regions.len() == 1 { "region" } else { "regions" };
+        let tool = if t.batch { "setSet" } else { "topoSet" };
+        let message = match (case.text(&t.path), ts::unread(&t.path, &case_regions)) {
+            (_, Some(why)) => format!(
+                "{tool} reads it, but {why}: workflow.dictionaries leaves it as it is (give {tool} a file such as system/{}/{})",
+                t.owner,
+                if t.batch { "setset.batch" } else { "topoSetDict" }
+            ),
+            (None, None) if case.exists(&t.path) == Some(true) => format!(
+                "isn't read (too large, not text, a directory, unreadable, or past what the case keeps of such files), and {tool} reads it: workflow.dictionaries leaves it as it is"
+            ),
+            (None, None) if case.exists(&t.path).is_none() => format!(
+                "not read, and whether it is there isn't known (the case has more files than umcfGui lists, or a directory couldn't be listed): {tool} reads it; workflow.dictionaries writes it if it isn't there, and leaves one that is"
+            ),
+            (None, None) => format!(
+                "not there, and {tool} reads it for {whose} {regions}: workflow.dictionaries writes it from the zones of region {}",
+                t.owner
+            ),
+            (Some(have), None) => {
+                // Making just the zones described, in their order (umcfGui's with a comment
+                // added, or the case's own): as described already, kept as it is.
+                if have == ts::text(t) || ts::read(t, &have).is_ok_and(|z| z == *t.zones) {
+                    continue;
+                }
+                let split_only = !t.regions.contains(&t.owner);
+                let another = blocks::untouched(&have) && ts::read(t, &have).is_err();
+                let split_extra = split_only
+                    && !blocks::untouched(&have)
+                    && ts::read(t, &have).is_ok_and(|z| z.iter().any(|z| !t.zones.contains(z)));
+                if (another || split_extra)
+                    && let Some(why) = ts::left(t, Some(&have), true, &case_regions)
+                {
+                    format!("{tool} reads it, and {why}")
+                } else if blocks::untouched(&have) {
+                    format!(
+                        "written by umcfGui otherwise than it writes the zones of region {} now (other zones, or an older umcfGui): workflow.dictionaries writes it again",
+                        t.owner
+                    )
+                } else {
+                    match ts::read(t, &have) {
+                        Err(why) if why == ts::NO_ACTIONS => format!(
+                            "the case's own has {why}: workflow.dictionaries with replace writes it from the zones of region {}",
+                            t.owner
+                        ),
+                        Err(why) => format!(
+                            "the case's own holds what the description can't ({why}), which workflow.dictionaries leaves as it is: describe the zones of region {} with workflow.zone, or mend the file by hand",
+                            t.owner
+                        ),
+                        Ok(there) if there.iter().any(|z| !t.zones.iter().any(|w| w.name == z.name)) => {
+                            let extra: Vec<&str> = there
+                                .iter()
+                                .filter(|z| !t.zones.iter().any(|w| w.name == z.name))
+                                .map(|z| z.name.as_str())
+                                .collect();
+                            format!(
+                                "the case's own makes {} {}{}, which the description of region {} doesn't describe, so workflow.dictionaries leaves it as it is: workflow.zone describes {}, or workflow.import with replace reads them all",
+                                if extra.len() == 1 { "the zone" } else { "the zones" },
+                                extra.iter().take(10).copied().collect::<Vec<_>>().join(", "),
+                                if extra.len() > 10 { format!(", … ({})", extra.len()) } else { String::new() },
+                                t.owner,
+                                if extra.len() == 1 { "it" } else { "them" }
+                            )
+                        }
+                        Ok(there) => {
+                            let diff = ts::differences(&there, &t.zones);
+                            let Some(first) = diff.first() else { continue };
+                            let more = match diff.len() {
+                                1 => String::new(),
+                                n => format!(", and {} more", n - 1),
+                            };
+                            format!(
+                                "the case's own makes the zones otherwise than the description of region {} does ({first}{more}): workflow.dictionaries with replace writes it from the description (the one there is kept in the backup when the case is saved)",
+                                t.owner
+                            )
+                        }
+                    }
+                }
+            }
+        };
+        let mut diag = Diagnostic::new(Level::Warning, TOPO, &t.path, message);
+        if let [only] = t.regions.as_slice() {
+            diag = diag.region(only);
+        }
+        out.push(diag);
     }
 }
 

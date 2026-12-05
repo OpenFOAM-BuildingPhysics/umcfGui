@@ -1,9 +1,9 @@
 //! The workflow description's cards (`workflow.region`, `workflow.patch`, `workflow.material`,
-//! `workflow.component`, `mesh.split`, `mesh.snappy`): each frame, the names their fields offer
-//! (the description's regions, a region's patches and materials, the material models of the
-//! solver, the air's patches), and what they describe filled in when it is chosen (a region's
-//! kind, a patch's role, partner and the patches it is made of, a material's model, a region's
-//! snappy entry).
+//! `workflow.zone`, `workflow.component`, `mesh.split`, `mesh.snappy`): each frame, the names
+//! their fields offer (the description's regions, a region's patches, materials and cell zones,
+//! the material models of the solver, the air's patches), and what they describe filled in when
+//! it is chosen (a region's kind, a patch's role, partner and the patches it is made of, a
+//! material's model, a zone's box or surface, a region's snappy entry).
 
 use umcf_model::RegionKind;
 use umcf_model::description::Description;
@@ -14,10 +14,11 @@ use crate::forms::{FormState, Kind, PARTNER_PATCHES};
 use serde_json::Value;
 
 /// The cards this fills.
-pub(crate) const CARDS: [&str; 10] = [
+pub(crate) const CARDS: [&str; 11] = [
     "workflow.region",
     "workflow.patch",
     "workflow.material",
+    "workflow.zone",
     "workflow.component",
     "material.set",
     "case.new",
@@ -33,6 +34,7 @@ pub(crate) fn fill_key(id: &str, f: &FormState) -> String {
     match id {
         "workflow.patch" => format!("{}/{}", v("region"), v("patch")),
         "workflow.material" | "material.set" => format!("{}/{}", v("region"), v("material")),
+        "workflow.zone" => format!("{}/{}", v("region"), v("zone")),
         "workflow.component" => v("component"),
         // Nothing the case says fills them.
         "case.new" | "region.add" | "workflow.settings" => String::new(),
@@ -103,6 +105,32 @@ fn described(
             let m = r.materials.iter().find(|m| m.name == value("material"))?;
             Some(vec![("model", m.model.clone().unwrap_or_default())])
         }
+        "workflow.zone" => {
+            use umcf_model::topo_set::Cells;
+            let z = r.zones.iter().find(|z| z.name == value("zone"))?;
+            let point = |p: &[f64; 3]| {
+                p.iter().map(|x| crate::forms::number_text(&Value::from(*x))).collect::<Vec<_>>().join("|")
+            };
+            Some(match &z.cells {
+                Cells::Box { min, max } => {
+                    vec![
+                        ("min", point(min)),
+                        ("max", point(max)),
+                        ("surface", String::new()),
+                        ("outside", String::new()),
+                    ]
+                }
+                // More than one outside point: the field holds one, so they are held as JSON
+                // ([`held`]), not given here.
+                Cells::Surface { file, outside } => {
+                    let mut v = vec![("min", String::new()), ("max", String::new()), ("surface", file.clone())];
+                    if let [one] = outside.as_slice() {
+                        v.push(("outside", point(one)));
+                    }
+                    v
+                }
+            })
+        }
         "mesh.snappy" => {
             // The region whose background mesh it starts from; empty: its own blockMesh's.
             let background = r.mesh.as_ref().and_then(MeshBuild::background).unwrap_or_default().to_string();
@@ -171,6 +199,52 @@ fn same(k: &str, value: &str, was: &str) -> bool {
     }
 }
 
+/// What a card's fields can't show of what is chosen, held in the form's JSON instead: a zone's
+/// outside points when there is more than one. `chosen`: one was just chosen, whose points
+/// replace what is held; else (the description changed) what was changed since is kept. One
+/// without: what was held taken out, unless changed since.
+fn held(id: &str, d: Option<&Description>, region: &str, f: &mut FormState, chosen: bool) {
+    use umcf_model::topo_set::Cells;
+    if id != "workflow.zone" {
+        return;
+    }
+    let zone = f.values.get("zone").map(|v| v.trim().to_string()).unwrap_or_default();
+    let described = d.and_then(|d| d.region(region)).and_then(|r| r.zones.iter().find(|z| z.name == zone));
+    // A box chosen: no outside points go with it, whatever was held (it would be refused).
+    if chosen && described.is_some_and(|z| matches!(z.cells, Cells::Box { .. })) {
+        f.extra.remove("outside");
+        f.filled_extra.remove("outside");
+        return;
+    }
+    let points = described.and_then(|z| match &z.cells {
+        Cells::Surface { outside, .. } if outside.len() > 1 => {
+            Some(Value::Array(outside.iter().map(|p| Value::from(p.to_vec())).collect()))
+        }
+        _ => None,
+    });
+    match points {
+        // Filled in, unless what was filled was changed since (Edit as JSON): kept as typed.
+        Some(v) => {
+            if chosen || f.extra.get("outside") == f.filled_extra.get("outside") {
+                f.extra.insert("outside".into(), v.clone());
+                f.filled_extra.insert("outside".into(), v);
+                // The field (one point) would go over the list: emptied, chosen or not typed in.
+                if chosen || f.values.get("outside") == f.initial.get("outside") {
+                    f.values.insert("outside", String::new());
+                    f.initial.insert("outside", String::new());
+                }
+            }
+        }
+        None => {
+            if let Some(was) = f.filled_extra.remove("outside")
+                && f.extra.get("outside") == Some(&was)
+            {
+                f.extra.remove("outside");
+            }
+        }
+    }
+}
+
 /// A field `k` (not held as JSON) whose entry is gone (taken away, or another one chosen that
 /// doesn't have it): emptied as filled; a table typed in keeps only its rows typed over or added,
 /// to be sent as new. The caller resets `initial`.
@@ -204,6 +278,7 @@ fn card_fields(id: &str) -> &'static [&'static str] {
         "workflow.region" => &["kind"],
         "workflow.patch" => &["role", "partner", "from", "type"],
         "workflow.material" => &["model"],
+        "workflow.zone" => &["min", "max", "surface", "outside"],
         "material.set" => &["coefficients"],
         "mesh.split" => &["of", "zone", "dict"],
         // The background is filled when the region has no snappy entry too.
@@ -258,7 +333,13 @@ impl App {
         }
         if !matches!(
             id,
-            "workflow.region" | "workflow.patch" | "workflow.material" | "material.set" | "mesh.split" | "mesh.snappy"
+            "workflow.region"
+                | "workflow.patch"
+                | "workflow.material"
+                | "workflow.zone"
+                | "material.set"
+                | "mesh.split"
+                | "mesh.snappy"
         ) {
             return;
         }
@@ -266,6 +347,7 @@ impl App {
         let description = case.and_then(|c| c.description()).map(|(d, _)| d);
         let Some(f) = self.dialog.as_mut().and_then(|d| d.form.as_mut()).filter(|f| !f.json) else { return };
         let region = f.values.get("region").map(|v| v.trim().to_string()).unwrap_or_default();
+        held(id, description.as_ref(), &region, f, false);
         // Gone from the description (an undo of adding it): what the form holds is all new.
         let Some(now) = described(id, case, description.as_ref(), &region, f) else {
             // What was filled in from it and not changed since goes with it.
@@ -368,6 +450,11 @@ impl App {
                         .map(|r| r.name.clone())
                         .collect();
                     options.insert("background", before);
+                }
+                "workflow.zone" => {
+                    let zones =
+                        d.region(&region).map(|r| r.zones.iter().map(|z| z.name.clone()).collect()).unwrap_or_default();
+                    options.insert("zone", zones);
                 }
                 "workflow.material" => {
                     let solids =
@@ -489,6 +576,7 @@ impl App {
                 // What the description says of the region, patch or material: shown when it
                 // has it; a name it doesn't have (a new one, or one being typed) keeps what was
                 // typed, and loses what another's filled in.
+                held(id, description.as_ref(), &region, f, true);
                 let found = described(id, case, description.as_ref(), &region, f);
                 for k in card_fields(id) {
                     match found.as_ref().and_then(|v| v.iter().find(|(x, _)| x == k)) {

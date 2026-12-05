@@ -1283,6 +1283,40 @@ static SPECS: &[Spec] = &[
         changed_only: false,
     },
     Spec {
+        id: "workflow.zone",
+        intro: "A cell zone of a region of system/umcfWorkflow, made by its topoSet (or OpenFOAM-8 setSet) step or by a split from it: a solid's material zone, the air's trees. Its cells: a box, or a closed surface and a point outside it. Write the dictionaries writes the files that make it.",
+        fields: &[
+            field("region", "Region", Kind::WorkflowRegion, "A region of system/umcfWorkflow"),
+            field(
+                "zone",
+                "Cell zone",
+                Kind::Pick("its name"),
+                "Added last when the region doesn't list it (the zones are made in their order)",
+            ),
+            field(
+                "min",
+                "Box from",
+                Kind::Numbers(&["x", "y", "z"]),
+                "The box's lowest corner (m): the cells whose centres are in the box; filled from the zone; give both corners, or a surface",
+            ),
+            field("max", "Box to", Kind::Numbers(&["x", "y", "z"]), "The box's highest corner (m)"),
+            field(
+                "surface",
+                "Surface",
+                Kind::Surface,
+                "A closed STL surface of constant/triSurface: the cells inside it and those it cuts; give a point outside it too",
+            ),
+            field(
+                "outside",
+                "Outside point",
+                Kind::Numbers(&["x", "y", "z"]),
+                "A point on the side of the surface that isn't the zone's (m); more than one: Edit as JSON",
+            ),
+            field("remove", "Take the zone out", Kind::Flag, "A region split by it is listed"),
+        ],
+        changed_only: false,
+    },
+    Spec {
         id: "workflow.component",
         intro: "Switches a component in the case's files and in system/umcfWorkflow.",
         fields: &[
@@ -1305,13 +1339,13 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         id: "workflow.dictionaries",
-        intro: "Writes each region's changeDictionaryDict from the patches' roles and partners in system/umcfWorkflow, and each createPatchDict from the patches made of others (Save writes them).",
+        intro: "Writes each region's changeDictionaryDict from the patches' roles and partners in system/umcfWorkflow, each createPatchDict from the patches made of others, and each topoSetDict (or OpenFOAM-8 setSet batch) from the regions' cell zones (Save writes them).",
         fields: &[
             field(
                 "region",
                 "Region",
                 Kind::WorkflowRegion,
-                "Left to choose: every region whose steps run changeDictionary, or whose mesh or steps run createPatch",
+                "Left to choose: every region whose steps run changeDictionary, topoSet or setSet, whose mesh or steps run createPatch, or that is split or split from",
             ),
             field(
                 "replace",
@@ -1462,6 +1496,10 @@ pub struct FormState {
     /// The keys the form has no field for as it was filled (the case's settings): with
     /// `changed_only`, only those changed since are sent.
     pub(crate) initial_extra: Map<String, Value>,
+    /// What a card filled in from the description that its fields can't show (a zone's outside
+    /// points, more than one), held in `extra` for *Edit as JSON* and sending: taken out again
+    /// when another is chosen, unless changed since.
+    pub(crate) filled_extra: Map<String, Value>,
 }
 
 fn as_text(v: &Value) -> String {
@@ -1507,13 +1545,15 @@ impl FormState {
         if spec.fields.iter().any(|f| f.key == "remove")
             && self.values.get("remove").map(String::as_str) == Some("true")
         {
+            // The zone card names its zone too (the split card's zone isn't what it takes out).
+            let names: &[&str] = if spec.id == "workflow.zone" { &["region", "zone"] } else { &NAMES_WHAT };
             let mut out: Map<String, Value> = self
                 .extra
                 .iter()
-                .filter(|(k, _)| NAMES_WHAT.contains(&k.as_str()))
+                .filter(|(k, _)| names.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            for k in NAMES_WHAT {
+            for &k in names {
                 let text = self.values.get(k).map(|t| t.trim()).unwrap_or("");
                 if !text.is_empty() && spec.fields.iter().any(|f| f.key == k) {
                     out.insert(k.to_string(), json!(text));
@@ -2974,6 +3014,19 @@ mod tests {
         m.fill(spec, &json!({"region": "street", "material": "brick", "model": "HamstadBrick", "remove": true}))
             .unwrap();
         assert_eq!(m.params(spec).unwrap(), json!({"region": "street", "material": "brick", "remove": true}));
+        // The zone card names its zone, whatever its cells hold.
+        let spec = super::spec("workflow.zone").unwrap();
+        let mut z = FormState::default();
+        z.fill(spec, &json!({"region": "air", "zone": "trees", "min": [0, 0, 0], "max": [1, 1, 1], "remove": true}))
+            .unwrap();
+        assert_eq!(z.params(spec).unwrap(), json!({"region": "air", "zone": "trees", "remove": true}));
+        // The split card's zone isn't what it takes out.
+        let spec = super::spec("mesh.split").unwrap();
+        if spec.fields.iter().any(|f| f.key == "remove") {
+            let mut sp = FormState::default();
+            sp.fill(spec, &json!({"region": "vegetation", "zone": "trees", "remove": true})).unwrap();
+            assert_eq!(sp.params(spec).unwrap().get("zone"), None);
+        }
     }
 
     #[test]

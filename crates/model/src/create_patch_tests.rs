@@ -22,6 +22,7 @@ fn region(
         blocks: None,
         mesh_box: None,
         snappy: None,
+        zones: Vec::new(),
     }
 }
 

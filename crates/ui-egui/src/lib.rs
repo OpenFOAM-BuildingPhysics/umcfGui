@@ -584,6 +584,10 @@ impl App {
         let form = forms::spec(id).map(|spec| {
             let mut f = forms::FormState::filled(self.form_start(id));
             f.surfaces = self.form_surfaces();
+            // A zone names a plain file of constant/triSurface only.
+            if id == "workflow.zone" {
+                f.surfaces.retain(|x| umcf_model::topo_set::surface_ok(x));
+            }
             f.workflow_regions = self.workflow_regions();
             f.regions = self
                 .session
@@ -603,13 +607,21 @@ impl App {
                 f.values.insert("region", self.snappy_region());
             }
             // The patch card on the first region of the description, the material card on its
-            // first solid, the split card on its first split region.
+            // first solid, the zone card on its first region with zones, the split card on its
+            // first split region.
             if f.values.get("region").is_none_or(String::is_empty) {
                 let first = self.session.case().and_then(|c| c.description()).and_then(|(d, _)| {
                     let solid = |r: &&umcf_model::description::RegionDesc| r.kind == umcf_model::RegionKind::Solid;
                     match id {
                         "workflow.patch" => d.regions.first().map(|r| r.name.clone()),
                         "workflow.material" => d.regions.iter().find(solid).map(|r| r.name.clone()),
+                        // The zone card on the first region with zones, else the first.
+                        "workflow.zone" => d
+                            .regions
+                            .iter()
+                            .find(|r| !r.zones.is_empty())
+                            .or_else(|| d.regions.first())
+                            .map(|r| r.name.clone()),
                         // The split card on the first split region, else the first vegetation.
                         "mesh.split" => d
                             .regions

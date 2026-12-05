@@ -168,7 +168,8 @@ pub fn lines(data: &Value) -> Vec<(Kind, String)> {
     for r in list(d, "regions") {
         let patches = list(r, "patches");
         let materials = list(r, "materials");
-        let lines = 1 + patches.len() + usize::from(!materials.is_empty());
+        let zones = list(r, "zones");
+        let lines = 1 + patches.len() + usize::from(!materials.is_empty()) + usize::from(!zones.is_empty());
         if desc.full() {
             desc.skip(lines);
             continue;
@@ -215,6 +216,14 @@ pub fn lines(data: &Value) -> Vec<(Kind, String)> {
             }));
             desc.push(Kind::Text, || format!("    materials: {}", names.join(", ")));
         }
+        if !zones.is_empty() {
+            // A zone by what it is made of: a box, or the inside of a surface.
+            let names = some(zones.iter().map(|z| match z.get("surface").and_then(Value::as_str) {
+                Some(file) => format!("{} (inside {file})", s(z, "name")),
+                None => format!("{} (box)", s(z, "name")),
+            }));
+            desc.push(Kind::Text, || format!("    zones: {}", names.join(", ")));
+        }
     }
     desc.end();
     out
@@ -248,7 +257,8 @@ mod tests {
                       ] },
                     { "name": "street", "kind": "solid", "mesh": [{ "step": "blockMesh", "dict": "blockMeshDict.street" }],
                       "steps": [], "patches": [],
-                      "materials": [{ "name": "soil", "model": "Soil" }, { "name": "plaster", "model": null }] },
+                      "materials": [{ "name": "soil", "model": "Soil" }, { "name": "plaster", "model": null }],
+                      "zones": [{ "name": "soil", "min": [0, 0, -1], "max": [1, 1, 0] }, { "name": "trees", "surface": "trees.stl", "outside": [[0, 0, 9]] }] },
                 ],
             },
             "problems": [{ "at": "regions/air", "message": "unknown key" }],
@@ -279,6 +289,7 @@ mod tests {
                 (Kind::Text, "    odd: no role, made of defaultFaces region1_to_.*, type wall".to_string()),
                 (Kind::Text, "street (solid), mesh blockMesh(blockMeshDict.street)".to_string()),
                 (Kind::Text, "    materials: soil (Soil), plaster".to_string()),
+                (Kind::Text, "    zones: soil (box), trees (inside trees.stl)".to_string()),
             ]
         );
     }

@@ -1,7 +1,7 @@
 //! The case's workflow description, `system/umcfWorkflow` (see `docs/common-workflow.md`): an
 //! OpenFOAM-style dictionary that travels with the case. It names every region with its kind,
 //! how its mesh is built and the steps after, the patches with their roles and partners, a
-//! solid's materials, the radiation pre-processing and the solver.
+//! solid's materials, the cell zones its steps make, the radiation pre-processing and the solver.
 //!
 //! [`Description::import`] makes one from a case (its scripts, read into a
 //! [`crate::workflow::Workflow`], and its meshes); [`Description::write`] gives the file's text;
@@ -32,6 +32,11 @@
 //!         {
 //!             soil        { model Soil; }
 //!             brick       { model Hamstad5Brick; }
+//!         }
+//!         zones
+//!         {
+//!             soil        { min ( -1000 -1000 -10 ); max ( 1000 1000 -0.1 ); }
+//!             brick       { min ( -1000 -1000 -0.1 ); max ( 1000 1000 10 ); }
 //!         }
 //!     }
 //! }
@@ -162,6 +167,9 @@ pub struct RegionDesc {
     /// The surfaces, boxes and inside point its `snappyHexMeshDict` is written from
     /// ([`crate::snappy`]); `None`: not described (the dictionary is the case's own).
     pub snappy: Option<Snappy>,
+    /// The cell zones its steps (`topoSet`, OpenFOAM-8's `setSet`), or a split from it, make
+    /// ([`crate::topo_set`]), in order.
+    pub zones: Vec<crate::topo_set::CellZone>,
 }
 
 /// The components a case has that its regions don't tell (the air, the solids' heat and
@@ -341,8 +349,10 @@ impl Description {
                 blocks,
                 mesh_box: None,
                 snappy,
+                zones: Vec::new(),
             });
         }
+        import_zones(case, &mut regions, &mut notes);
         // A blockMeshDict two regions' meshes read: written from one's blocks, it would change
         // the other's.
         let mut readers: std::collections::BTreeMap<String, Vec<&str>> = std::collections::BTreeMap::new();
@@ -429,9 +439,10 @@ impl Description {
             .filter_map(|r| match &r.mesh {
                 Some(MeshBuild::Split(sp)) => {
                     use crate::workflow::DictZones;
-                    let zones = match case.dict(&sp.dict) {
+                    let dict = crate::topo_set::in_case(&sp.dict);
+                    let zones = match case.dict(&dict) {
                         Some(doc) => crate::workflow::zones_told(doc).map_or(DictZones::Unclear, DictZones::Made),
-                        None if case.exists(&sp.dict) == Some(false) => DictZones::Missing,
+                        None if case.exists(&dict) == Some(false) => DictZones::Missing,
                         // There, or not known not to be, but not read.
                         None => DictZones::Unclear,
                     };
@@ -439,6 +450,17 @@ impl Description {
                 }
                 _ => None,
             })
+            .collect();
+        wf.split_generated = self
+            .regions
+            .iter()
+            .filter(|r| match &r.mesh {
+                Some(MeshBuild::Split(sp)) => case
+                    .dict(&crate::topo_set::in_case(&sp.dict))
+                    .is_some_and(|doc| crate::blocks::untouched(&doc.to_string())),
+                _ => false,
+            })
+            .map(|r| r.name.clone())
             .collect();
         wf.generate(version)
     }
@@ -527,6 +549,13 @@ impl Description {
                 for m in &r.materials {
                     let body = m.model.as_ref().map(|x| format!(" model {};", word(x))).unwrap_or_default();
                     let _ = writeln!(s, "            {:<15} {{{body} }}", word(&m.name));
+                }
+                s.push_str("        }\n");
+            }
+            if !r.zones.is_empty() {
+                s.push_str("        zones\n        {\n");
+                for z in &r.zones {
+                    let _ = writeln!(s, "            {:<15} {}", word(&z.name), z.body());
                 }
                 s.push_str("        }\n");
             }
@@ -902,6 +931,7 @@ fn read_region(
         blocks: None,
         mesh_box: None,
         snappy: None,
+        zones: Vec::new(),
     };
     let mut kind = None;
     let mut materials_given = false;
@@ -993,6 +1023,10 @@ fn read_region(
                     }
                 }
                 None => problem(&here, "is a dictionary".into()),
+            },
+            "zones" => match e.dict() {
+                Some(zb) => r.zones = crate::topo_set::read_zones(zb, &here, problem),
+                None => problem(&here, "is a dictionary of named zones: { soil { min ( … ); max ( … ); } }".into()),
             },
             _ => problem(&here, "is not a key of a region".into()),
         }
@@ -1331,6 +1365,166 @@ fn import_snappy(
             notes.extend(left.into_iter().map(|n| format!("region {name}: {n}")));
             notes.push(format!("region {name}: {path} gives no snappy entry ({why}): left as it is"));
             None
+        }
+    }
+}
+
+/// The cell zones of `regions` from the files their steps read (`topoSet`'s `topoSetDict`,
+/// OpenFOAM-8's `setSet` batch), and for a region whose steps make none, from the `topoSetDict`
+/// a split from it reads ([`crate::topo_set`]). A file the description can't say whole is noted
+/// and its region given no zones (`workflow.dictionaries` leaves it as it is); so are two files
+/// of one region that make other zones (the first is kept).
+fn import_zones(case: &Case, regions: &mut [RegionDesc], notes: &mut Vec<String>) {
+    use crate::topo_set as ts;
+    // A case without a version has its setSet batches read as OpenFOAM-8's: only it runs setSet.
+    let version = case.layout.version.unwrap_or(OfVersion::V8);
+    let read = |path: &str, batch: bool, notes: &mut Vec<String>, whose: &str| -> Option<Vec<ts::CellZone>> {
+        let found = if batch {
+            case.text(path).map(|t| ts::read_batch(&t))
+        } else {
+            case.dict(path).map(|d| ts::read_dict(&d.root))
+        };
+        match found {
+            Some(Ok(z)) => Some(z),
+            Some(Err(why)) if why == ts::NO_ACTIONS => {
+                notes.push(format!(
+                    "region {whose}: {path} has {why}: it makes no zones; describe them (workflow.zone, and mesh.split for a split's), and workflow.dictionaries with replace writes it"
+                ));
+                None
+            }
+            Some(Err(why)) => {
+                notes.push(format!(
+                    "region {whose}: {path} holds what the description can't ({why}): its zones aren't described, and workflow.dictionaries leaves the file as it is"
+                ));
+                None
+            }
+            None => {
+                notes.push(format!("region {whose}: {path} isn't read (not there, not UTF-8 text, too large, or not in system/ or a region's system/<region>/): its zones aren't described"));
+                None
+            }
+        }
+    };
+    for r in regions.iter_mut() {
+        let mut got: Option<(String, Vec<ts::CellZone>)> = None;
+        // A case ported to OpenFOAM-12 whose scripts still run setSet with a batch, and without
+        // the topoSetDict topoSet reads: its zones from the batch (written then as the
+        // topoSetDict).
+        let batch_of = r.steps.iter().find_map(|s| match s {
+            crate::workflow::RegionStep::Sets { setset_batch: Some(b) } => Some(ts::in_case(b)),
+            _ => None,
+        });
+        let files: Vec<(String, bool)> = ts::step_files(r, version)
+            .into_iter()
+            .map(|(path, batch)| match &batch_of {
+                Some(b) if !batch && case.dict(&path).is_none() && case.text(b).is_some() => {
+                    let how = match case.exists(&path) {
+                        Some(false) => "isn't there",
+                        Some(true) => "doesn't load as a dictionary",
+                        None => "isn't read",
+                    };
+                    notes.push(format!(
+                        "region {}: {path}, which topoSet reads, {how}: the zones are read from {b}, the setSet batch its scripts give",
+                        r.name
+                    ));
+                    (b.clone(), true)
+                }
+                _ => (path, batch),
+            })
+            .collect();
+        for (path, batch) in files {
+            let Some(z) = read(&path, batch, notes, &r.name) else { continue };
+            match &got {
+                None => got = Some((path, z)),
+                Some((first, had)) if *had != z => notes.push(format!(
+                    "region {}: {path} makes other zones than {first}: those of {first} are described",
+                    r.name
+                )),
+                Some(_) => {}
+            }
+        }
+        if let Some((_, z)) = got {
+            r.zones = z;
+        }
+    }
+    // A split's topoSetDict: the zones of the region it is split from, when that region's steps
+    // make none of their own.
+    let splits: Vec<(String, String, String)> = regions
+        .iter()
+        .filter_map(|r| match &r.mesh {
+            Some(MeshBuild::Split(sp)) => Some((r.name.clone(), sp.of.clone(), ts::in_case(&sp.dict))),
+            _ => None,
+        })
+        .collect();
+    for (name, of, dict) in splits {
+        let Some(owner) = regions.iter().position(|x| x.name == of) else { continue };
+        let own = regions.get(owner).is_some_and(crate::topo_set::runs);
+        let split_zone = regions.iter().find(|r| r.name == name).and_then(|r| match &r.mesh {
+            Some(MeshBuild::Split(sp)) => sp.zone.clone(),
+            _ => None,
+        });
+        if own {
+            let mine = regions.get(owner).map(|x| ts::step_files(x, version)).unwrap_or_default();
+            if mine.iter().any(|(p, _)| *p == dict) {
+                continue;
+            }
+            // A file of the split's own: its zone is the region's too, made by that file only.
+            let Some(z) = read(&dict, false, notes, &name) else { continue };
+            let zone = split_zone.clone();
+            if z.iter().any(|x| Some(&x.name) != zone.as_ref()) {
+                notes.push(format!(
+                    "region {name}: {dict}, which its split reads, makes other zones than the one it takes out: splitMeshRegions would split them off too; only that zone is described"
+                ));
+            }
+            if let Some(x) = regions.get_mut(owner) {
+                for found in z.into_iter().filter(|x| Some(&x.name) == zone.as_ref()) {
+                    match x.zones.iter().find(|w| w.name == found.name) {
+                        None if x.zones.len() >= crate::topo_set::MAX_ZONES => notes.push(format!(
+                            "region {of}: zone {} of {dict} isn't described: a region describes at most {} zones",
+                            found.name,
+                            crate::topo_set::MAX_ZONES
+                        )),
+                        None => x.zones.push(found),
+                        Some(w) if *w != found => notes.push(format!(
+                            "region {name}: {dict}, which its split reads, makes zone {} of other cells than region {of}'s steps: those of {of}'s steps are described",
+                            found.name
+                        )),
+                        Some(_) => {}
+                    }
+                }
+            }
+            continue;
+        }
+        // Each split's file makes its zone: the region's zones are theirs together, in order.
+        if let Some(z) = read(&dict, false, notes, &name)
+            && let Some(x) = regions.get_mut(owner)
+        {
+            let zone = split_zone.clone();
+            if z.iter().any(|x| Some(&x.name) != zone.as_ref()) {
+                notes.push(format!(
+                    "region {name}: {dict}, which its split reads, makes other zones than the one it takes out: splitMeshRegions would split them off too"
+                ));
+            }
+            // Past the most a region describes: counted, said once for the file.
+            let mut past: Vec<String> = Vec::new();
+            for zone in z {
+                match x.zones.iter().find(|w| w.name == zone.name) {
+                    None if x.zones.len() >= crate::topo_set::MAX_ZONES => past.push(zone.name),
+                    None => x.zones.push(zone),
+                    Some(w) if *w != zone => notes.push(format!(
+                        "region {name}: {dict}, which its split reads, makes zone {} of other cells than another split's file: the first is described",
+                        zone.name
+                    )),
+                    Some(_) => {}
+                }
+            }
+            if let Some(first) = past.first() {
+                notes.push(format!(
+                    "region {of}: {} of {dict}'s zones ({first}{}) aren't described: a region describes at most {} zones",
+                    past.len(),
+                    if past.len() > 1 { ", …" } else { "" },
+                    crate::topo_set::MAX_ZONES
+                ));
+            }
         }
     }
 }

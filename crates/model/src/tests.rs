@@ -1586,3 +1586,117 @@ fn fields_can_be_read_after_the_case_opens() {
     assert_eq!(c.notes, whole.notes);
     assert!(c.region("street").unwrap().cell_zones.is_none());
 }
+
+#[test]
+fn a_text_file_changed_on_disk_since_the_open_isnt_written_over() {
+    // Review finding: put_file took its base from the disk at the time of the put, so a batch
+    // edited after the open (a command deciding from the text read then) was written over.
+    let mut fs = case();
+    // Not a dictionary (a stray brace): kept as text.
+    fs.insert("system/air/setset.batch", "not { a dictionary\n");
+    let mut c = Case::open(&fs).unwrap();
+    assert!(c.dict("system/air/setset.batch").is_none());
+    assert!(c.text("system/air/setset.batch").is_some());
+    fs.insert("system/air/setset.batch", "# edited since\n");
+    c.put_file(&fs, "system/air/setset.batch", b"cellSet trees new boxToCell (0 0 0)(2 2 2)\n".to_vec()).unwrap();
+    assert!(matches!(c.save(&mut fs, None), Err(Error::Conflict { .. })));
+    assert_eq!(fs.read("system/air/setset.batch", 1 << 20).unwrap().unwrap(), b"# edited since\n");
+}
+
+#[test]
+fn a_binary_file_doesnt_use_up_the_text_kept() {
+    // Review finding: binary files in system/ charged the budget of kept text, so a small batch
+    // visited after them wasn't kept.
+    let mut fs = case();
+    // Text but for one byte (not UTF-8).
+    let mut big = vec![b'x'; 1 << 19];
+    big[0] = 0xff;
+    for i in 0..10 {
+        fs.insert(&format!("system/a{i}.bin"), big.clone());
+    }
+    fs.insert("system/zz.batch", "not { a dictionary\n");
+    let options = OpenOptions { dict_bytes: 1 << 20, ..OpenOptions::default() };
+    let c = Case::open_with(&fs, options).unwrap();
+    assert!(c.text("system/zz.batch").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_text_file_changed_on_disk_through_a_linked_directory_isnt_written_over() {
+    // Review: the text kept at the open was looked up by the path given, not the file it is,
+    // so a batch put through a linked directory took its base from the disk as it was then.
+    use umcf_core::DirFs;
+    let root = std::env::temp_dir().join(format!("umcf-model-linked-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut fs = DirFs::new(&root);
+    let mem = case();
+    for dir in ["system", "system/air", "constant/air", "constant/air/polyMesh", "0/air", "0/street"] {
+        for name in mem.list(dir).unwrap() {
+            let rel = format!("{dir}/{name}");
+            if let Some(b) = mem.read(&rel, 1 << 20).unwrap() {
+                fs.write(&rel, &b).unwrap();
+            }
+        }
+    }
+    fs.write("system/air/setset.batch", b"not { a dictionary\n").unwrap();
+    std::os::unix::fs::symlink("air", root.join("system/street")).unwrap();
+    let mut c = Case::open(&fs).unwrap();
+    assert_eq!(c.resolve("system/street/setset.batch"), "system/air/setset.batch");
+    std::fs::write(root.join("system/air/setset.batch"), "# edited since\n").unwrap();
+    c.put_file(&fs, "system/street/setset.batch", b"cellSet trees new boxToCell (0 0 0)(2 2 2)\n".to_vec()).unwrap();
+    assert!(matches!(c.save(&mut fs, None), Err(Error::Conflict { .. })));
+    assert_eq!(std::fs::read_to_string(root.join("system/air/setset.batch")).unwrap(), "# edited since\n");
+    // Put (saved or not) under one path, then under the other naming the same file: refused, so
+    // one file never has two entries (the save would write one over the other).
+    std::fs::write(root.join("system/air/setset.batch"), "not { a dictionary\n").unwrap();
+    let mut c = Case::open(&fs).unwrap();
+    c.put_file(&fs, "system/air/setset.batch", b"one\n".to_vec()).unwrap();
+    let e = c.put_file(&fs, "system/street/setset.batch", b"two\n".to_vec()).unwrap_err();
+    assert!(matches!(&e, Error::SameFile { other, .. } if other == "system/air/setset.batch"), "{e}");
+    c.save(&mut fs, None).unwrap();
+    assert!(matches!(c.put_file(&fs, "system/street/setset.batch", b"two\n".to_vec()), Err(Error::SameFile { .. })));
+    // The same path again: fine, and a disk edit since its save is a conflict, kept.
+    std::fs::write(root.join("system/air/setset.batch"), "user edit\n").unwrap();
+    c.put_file(&fs, "system/air/setset.batch", b"three\n".to_vec()).unwrap();
+    assert!(matches!(c.save(&mut fs, None), Err(Error::Conflict { .. })));
+    assert_eq!(std::fs::read_to_string(root.join("system/air/setset.batch")).unwrap(), "user edit\n");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_put_file_whose_case_name_is_a_link_is_saved_through_the_real_file() {
+    // Review: the case names the file by its first-listed path, here a link to the real one;
+    // the put was kept under the link, which the save refuses to write through.
+    use umcf_core::DirFs;
+    let root = std::env::temp_dir().join(format!("umcf-model-linked-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut fs = DirFs::new(&root);
+    let mem = case();
+    for dir in ["system", "system/air", "system/street", "constant/air", "constant/air/polyMesh", "0/air", "0/street"] {
+        for name in mem.list(dir).unwrap() {
+            let rel = format!("{dir}/{name}");
+            if let Some(b) = mem.read(&rel, 1 << 20).unwrap() {
+                fs.write(&rel, &b).unwrap();
+            }
+        }
+    }
+    fs.write("system/street/setset.batch", b"not { a dictionary\n").unwrap();
+    std::os::unix::fs::symlink("../street/setset.batch", root.join("system/air/setset.batch")).unwrap();
+    let mut c = Case::open(&fs).unwrap();
+    c.put_file(&fs, "system/street/setset.batch", b"two\n".to_vec()).unwrap();
+    // The put, through either path, before the save and after.
+    for _ in 0..2 {
+        assert_eq!(c.text("system/street/setset.batch").as_deref(), Some("two\n"));
+        assert_eq!(c.text("system/air/setset.batch").as_deref(), Some("two\n"));
+        if c.changed().is_empty() {
+            break;
+        }
+        c.save(&mut fs, None).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(root.join("system/street/setset.batch")).unwrap(), "two\n");
+    assert!(std::fs::symlink_metadata(root.join("system/air/setset.batch")).unwrap().file_type().is_symlink());
+    std::fs::remove_dir_all(&root).unwrap();
+}
