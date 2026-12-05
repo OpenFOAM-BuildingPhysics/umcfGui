@@ -557,7 +557,7 @@ impl Description {
                         let _ = write!(body, " type {};", word(t));
                     }
                     if let Some(a) = &p.view_factors {
-                        let _ = write!(body, " viewFactors {};", a.entry());
+                        let _ = write!(body, " viewFactors {}", a.entry());
                     }
                     let _ = writeln!(s, "            {:<15} {{{body} }}", word(&p.name));
                 }

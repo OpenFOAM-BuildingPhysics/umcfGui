@@ -187,7 +187,7 @@ fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -
             match changes.iter().find(|(k, _)| *k == entry.key()) {
                 Some((k, v)) => {
                     if let Some(v) = v {
-                        parts.push(format!("{k} {v};"));
+                        parts.push(part(k, v));
                     }
                     done.push(k);
                 }
@@ -197,10 +197,16 @@ fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -
     }
     for (k, v) in changes {
         if let (false, Some(v)) = (done.contains(k), v) {
-            parts.push(format!("{k} {v};"));
+            parts.push(part(k, v));
         }
     }
     Some(if parts.is_empty() { "{ }".to_string() } else { format!("{{ {} }}", parts.join(" ")) })
+}
+
+/// `key value;`, or `key { … }` for a dictionary, which ends at its `}` (a `;` after it would
+/// be a stray one of its own).
+fn part(k: &str, v: &str) -> String {
+    if v.starts_with('{') { format!("{k} {v}") } else { format!("{k} {v};") }
 }
 
 impl Case {

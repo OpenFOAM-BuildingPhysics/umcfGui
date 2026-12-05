@@ -191,7 +191,9 @@ fn the_description_reads_and_writes_a_patchs_view_factors() {
         patch("ground", Some(Role::Ground), false, None),
     ]);
     let text = d.write();
-    assert!(text.contains("viewFactors { nFacesInCoarsestLevel 25; featureAngle 7.5; }"), "{text}");
+    // A dictionary ends at its `}`: no stray `;` after it.
+    assert!(text.contains("{ role top; viewFactors { nFacesInCoarsestLevel 25; featureAngle 7.5; } }"), "{text}");
+    assert_eq!(Document::parse(&text).unwrap().root.problems(), Vec::<String>::new());
     let (back, problems) = Description::read(&Document::parse(&text).unwrap());
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(back.regions[0].patches, d.regions[0].patches);

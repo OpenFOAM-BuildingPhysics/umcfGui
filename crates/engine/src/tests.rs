@@ -4970,6 +4970,17 @@ fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
             &out.data["description"]["regions"].as_array().unwrap().iter().find(|r| r["name"] == "vegetation").unwrap()
                 ["patches"][0];
         assert_eq!(top["viewFactors"], json!({"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}), "{top}");
+        // Set again: one entry, no stray `;` left behind or piled up in the description.
+        for _ in 0..2 {
+            s.execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 300, "featureAngle": 12.5}}),
+            )
+            .unwrap();
+        }
+        let desc = s.case().unwrap().dict("system/umcfWorkflow").unwrap();
+        assert_eq!(desc.root.problems(), Vec::<String>::new());
+        assert!(desc.to_string().contains("viewFactors { nFacesInCoarsestLevel 300; featureAngle 12.5; } }"), "{desc}");
         s.execute("workflow.dictionaries", &json!({})).unwrap();
         assert!(
             text(&s).contains("nFacesInCoarsestLevel 300;") && text(&s).contains("featureAngle 12.5;"),
@@ -5017,7 +5028,17 @@ fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
         // One umcfGui wrote, unchanged since: written whole again (missing: written).
         std::fs::remove_file(dir.join(vf)).unwrap();
         s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
-        assert!(said(&mut s)[0].starts_with(&format!("{vf}: not there: faceAgglomerate stops without it")));
+        let how = if version == 8 {
+            "when the scripts don't give it another file (umcfGui's don't)"
+        } else {
+            "when the scripts give it this file (as umcfGui's do)"
+        };
+        assert_eq!(
+            said(&mut s)[0],
+            format!(
+                "{vf}: not there: faceAgglomerate stops without it {how}; workflow.dictionaries writes it from the patches of region vegetation"
+            )
+        );
         let out = s.execute("workflow.dictionaries", &json!({"region": "vegetation"})).unwrap();
         assert_eq!(out.data["written"], json!([vf]), "{}", out.data);
         assert!(umcf_model::blocks::untouched(&text(&s)));
