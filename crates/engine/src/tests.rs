@@ -5052,7 +5052,7 @@ fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
         assert!(said(&mut s)[0].contains("an entry by pattern"));
         // Radiation taken out: the patches' viewFactors aren't read, said so; nothing refused.
         let (mut d, _) = s.case().unwrap().description().unwrap();
-        d.radiation = None;
+        let rad = d.radiation.take();
         d.regions.iter_mut().find(|r| r.name == "vegetation").unwrap().patches[1].view_factors =
             Some(umcf_model::view_factors::Agglomeration { faces: 60, feature_angle: 0.0 });
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
@@ -5064,6 +5064,36 @@ fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
             ]
         );
         s.execute("workflow.dictionaries", &Value::Null).unwrap();
+        // A patch's viewFactors laid out by hand: its numbers set in it, its comment kept.
+        d.radiation = rad;
+        let text = d.write();
+        let line = text.lines().find(|l| l.trim_start().starts_with("top") && l.contains("role sky")).unwrap();
+        let hand = "top\n{\n    role sky;\n    partner ( air top );\n    viewFactors\n    {\n        // tuned\n        nFacesInCoarsestLevel 70;\n    }\n}";
+        std::fs::write(dir.join("system/umcfWorkflow"), text.replace(line, hand)).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        s.execute(
+            "workflow.patch",
+            &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 80, "featureAngle": 5}}),
+        )
+        .unwrap();
+        let w = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string();
+        assert!(
+            w.contains("// tuned") && w.contains("nFacesInCoarsestLevel 80;") && w.contains("featureAngle 5;"),
+            "{w}"
+        );
+        // One that doesn't read (another key): written whole, read as set.
+        let w = w.replace("// tuned", "mergeLevels 2;");
+        std::fs::write(dir.join("system/umcfWorkflow"), &w).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        s.execute(
+            "workflow.patch",
+            &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 90, "featureAngle": 5}}),
+        )
+        .unwrap();
+        let (d, problems) = s.case().unwrap().description().unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let top = d.region("vegetation").unwrap().patches.iter().find(|p| p.name == "top").unwrap();
+        assert_eq!(top.view_factors, Some(umcf_model::view_factors::Agglomeration { faces: 90, feature_angle: 5.0 }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

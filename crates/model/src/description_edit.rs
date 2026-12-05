@@ -417,6 +417,24 @@ impl Case {
                 None => {
                     for (k, v) in &changes {
                         let path = [&base[..], &[*k]].concat();
+                        // A patch's view factors there as a dictionary that reads (its two
+                        // numbers, comments): the numbers set in it, its comments kept. One that
+                        // doesn't read (other keys, a macro) is written whole, as it would be read.
+                        if let (true, Some(Some(a))) = (*k == "viewFactors", edit.view_factors)
+                            && self
+                                .editable()?
+                                .get(&path)
+                                .and_then(|e| e.dict())
+                                .is_some_and(|b| crate::description::read_agglomeration(b).is_ok())
+                        {
+                            for (key, value) in [
+                                ("nFacesInCoarsestLevel", a.faces.to_string()),
+                                ("featureAngle", crate::blocks::number(a.feature_angle)),
+                            ] {
+                                self.set(PATH, &[&path[..], &[key]].concat(), &value)?;
+                            }
+                            continue;
+                        }
                         match v {
                             Some(v) => self.set(PATH, &path, v)?,
                             None => {

@@ -431,7 +431,8 @@ to it): each described patch's two numbers set, everything else kept (comments, 
 entries, a patch's other keys such as `mergeLevels`). It is left as it is, noted, when that
 would lose something or set numbers OpenFOAM doesn't read: a patch's entry that isn't a
 dictionary, holds a number that isn't plain (a macro `$n`, units `10 [deg]`, `#calc`) or holds a macro or directive itself
-(`$defaults;`); a patch with two entries (OpenFOAM merges or replaces them); a macro or directive at the top
+(`$defaults;`); a patch with two entries (OpenFOAM merges or replaces them) or a number twice in its entry;
+a patch whose entry is a pattern (`"roof.1"`, which matches `roofX1` too); a macro or directive at the top
 (`#include`, `#remove`), which may give or change any patch's entry; and a patch without an
 entry of its own when an entry by pattern (`"air_to_.*"`) may give it one, which one of its own
 would override. A radiation region not described, or without patches yet (the case isn't
@@ -439,8 +440,9 @@ meshed), is noted and gets none.
 
 `workflow.import` reads each patch's numbers from the case's file; a patch with no plain entry
 of its own (one by pattern only, or with a macro in it) is noted and gets its role's. Writing it
-again therefore changes nothing. On the street canyons (both versions) and the three 3×3 cases it
-doesn't. The street canyons have no mesh, so their description lists only the patches their
+again therefore changes nothing for the patches read; a patch noted gets an entry of its own
+with its role's numbers (unless a pattern may give it one: then the file is left). On the street
+canyons (both versions) and the three 3×3 cases every patch is read and nothing changes. The street canyons have no mesh, so their description lists only the patches their
 scripts name: editing in place keeps the entries of the others.
 
 In OpenFOAM-12 `faceAgglomerate` reads the file its `-dict` names: the scripts umcfGui writes

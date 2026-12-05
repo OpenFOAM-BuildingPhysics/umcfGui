@@ -148,6 +148,22 @@ fn a_dictionary_of_the_cases_own_is_edited_in_place() {
     let doc = Document::parse("defs { featureAngle 5; }\ntop { nFacesInCoarsestLevel 20; featureAngle 10; $defs; }\n")
         .unwrap();
     assert_eq!(read(&doc, "top"), None);
+    // A pattern as a patch's entry ("roo.1" matches rooX1 too): not read, not set.
+    let roof = vec![("roo.1".to_string(), agg(40, 10.0))];
+    let dotted = "\"roo.1\" { nFacesInCoarsestLevel 20; featureAngle 10; }\n";
+    assert_eq!(read(&Document::parse(dotted).unwrap(), "roo.1"), None);
+    let e = edit(dotted, &roof).unwrap_err();
+    assert!(e.contains("patch roo.1's entry is a pattern"), "{e}");
+    assert!(
+        edit("roo.1 { nFacesInCoarsestLevel 20; featureAngle 10; }\n", &roof)
+            .unwrap()
+            .contains("nFacesInCoarsestLevel 40;")
+    );
+    // A number twice in a patch's entry: not read, refused, even when the last is the description's.
+    let twice = "top { nFacesInCoarsestLevel 40; featureAngle 5; featureAngle 10; }\nground { nFacesInCoarsestLevel 50; featureAngle 10; }\n";
+    assert_eq!(read(&Document::parse(twice).unwrap(), "top"), None);
+    let e = edit(twice, &[("top".to_string(), agg(40, 10.0))]).unwrap_err();
+    assert!(e.contains("its entry top gives featureAngle twice"), "{e}");
     // Ordinary files: a stray `;`, a quoted plain name; a pattern after a patch's own entry.
     for ok in [
         "top { nFacesInCoarsestLevel 20; featureAngle 10; };\n",

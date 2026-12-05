@@ -190,12 +190,28 @@ fn macro_in(items: &[umcf_foam_dict::Item]) -> Option<String> {
     })
 }
 
+/// Whether an entry's key is a pattern that may match other patches too: quoted, and not a plain
+/// name without a dot (`"roof.1"` matches `roofX1`; `"top"` only `top`). A stray `;` is no key.
+fn is_pattern(e: &umcf_foam_dict::Entry) -> bool {
+    !e.key.text.is_empty()
+        && e.key.text.starts_with('"')
+        && !(crate::description_edit::plain_name(e.key()) && !e.key().contains('.'))
+}
+
+/// A number given twice in a patch's entry (OpenFOAM takes the later): its key.
+fn twice(body: &umcf_foam_dict::Dict) -> Option<&'static str> {
+    ["nFacesInCoarsestLevel", "featureAngle"].into_iter().find(|k| {
+        body.items.iter().filter(|i| matches!(i, umcf_foam_dict::Item::Entry(e) if e.key() == *k)).count() > 1
+    })
+}
+
 /// A patch's numbers as a `viewFactorsDict` has them in an entry of its own: `None` when it
 /// has none, or one that isn't plain (not a dictionary, a number that isn't one, a macro or
 /// directive in it, which may give others).
 pub fn read(doc: &Document, patch: &str) -> Option<Agglomeration> {
-    let body = doc.get(&[patch])?.dict()?;
-    if macro_in(&body.items).is_some() {
+    let e = doc.get(&[patch])?;
+    let body = e.dict()?;
+    if is_pattern(e) || macro_in(&body.items).is_some() || twice(body).is_some() {
         return None;
     }
     let faces = body.get("nFacesInCoarsestLevel")?.value_text()?.trim().parse::<u64>().ok()?;
@@ -222,28 +238,26 @@ pub fn edit(old: &str, entries: &[(String, Agglomeration)]) -> Result<String, St
     // An entry by pattern ("air_to_.*") may give a patch without one of its own its numbers,
     // which one of its own would override.
     let other_source = doc.root.items.iter().find_map(|item| match item {
-        // A quoted plain name without a dot ("top") matches only itself; a stray `;` is no key.
-        umcf_foam_dict::Item::Entry(e)
-            if !e.key.text.is_empty()
-                && e.key.text.starts_with('"')
-                && !(crate::description_edit::plain_name(e.key()) && !e.key().contains('.')) =>
-        {
-            Some(format!("an entry by pattern ({})", e.key.text))
-        }
+        umcf_foam_dict::Item::Entry(e) if is_pattern(e) => Some(format!("an entry by pattern ({})", e.key.text)),
         _ => None,
     });
+    // How many entries each key has, counted once.
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in &doc.root.items {
+        if let umcf_foam_dict::Item::Entry(e) = item {
+            *count.entry(e.key().to_string()).or_default() += 1;
+        }
+    }
     for (name, a) in entries {
         // Twice: OpenFOAM merges two dictionaries (or takes the later one), read and set would
         // see the last only.
-        if doc
-            .root
-            .items
-            .iter()
-            .filter(|i| matches!(i, umcf_foam_dict::Item::Entry(e) if e.key() == name.as_str()))
-            .count()
-            > 1
-        {
+        if count.get(name.as_str()).is_some_and(|n| *n > 1) {
             return Err(format!("patch {name} has two entries, which OpenFOAM merges"));
+        }
+        // Its entry by a pattern ("roof.1", which matches roofX1 too): set, it would change
+        // the others'.
+        if doc.get(&[name.as_str()]).is_some_and(is_pattern) {
+            return Err(format!("patch {name}'s entry is a pattern, which may give other patches theirs"));
         }
         if doc.get(&[name.as_str()]).is_none()
             && let Some(what) = &other_source
@@ -262,6 +276,9 @@ pub fn edit(old: &str, entries: &[(String, Agglomeration)]) -> Result<String, St
             // A macro or directive inside it may give the numbers, which those set would override.
             if let Some(n) = macro_in(&body.items) {
                 return Err(format!("its entry {name} holds `{n}`"));
+            }
+            if let Some(k) = twice(body) {
+                return Err(format!("its entry {name} gives {k} twice"));
             }
             // A value that isn't a plain number (a macro) would be lost: refused.
             for key in ["nFacesInCoarsestLevel", "featureAngle"] {

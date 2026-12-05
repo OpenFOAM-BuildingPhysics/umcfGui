@@ -1640,9 +1640,11 @@ impl FormState {
                 if v.iter().all(|p| p.trim().is_empty()) {
                     // Numbers by name filled from the case, emptied: taken away (a patch's view
                     // factors, by its role then).
+                    // (Not over what Edit as JSON held that the field can't show.)
                     if matches!(f.kind, Kind::NumberMap(_))
                         && !spec.changed_only
                         && was.iter().any(|p| !p.trim().is_empty())
+                        && !out.contains_key(f.key)
                     {
                         out.insert(f.key.to_string(), Value::Null);
                     }
@@ -1835,8 +1837,11 @@ impl FormState {
                 }
                 Kind::RegionRows | Kind::MaterialRows | Kind::NumberMap(_) => {
                     let text = match &v {
-                        // Left out: as the case has it when only the changed are sent.
-                        None if spec.changed_only => Some(self.initial.get(f.key).cloned().unwrap_or_default()),
+                        // Left out: as the case has it when only the changed are sent, and numbers
+                        // by name (left out as unchanged; null takes them away).
+                        None if spec.changed_only || matches!(f.kind, Kind::NumberMap(_)) => {
+                            Some(self.initial.get(f.key).cloned().unwrap_or_default())
+                        }
                         None => Some(String::new()),
                         Some(v) => grid_text(f.kind, v, ""),
                     };

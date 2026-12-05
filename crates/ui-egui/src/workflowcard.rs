@@ -192,12 +192,12 @@ fn described(
 }
 
 /// Whether field `k` holds the same in `value` as in `was`, as the form sends it: sources
-/// (`from`) by their names however spaced, a partner (`region|patch`) by its parts trimmed,
+/// (`from`) by their names however spaced, a partner (`region|patch`) and view factors (`faces|angle`) by their parts trimmed,
 /// the others trimmed.
 fn same(k: &str, value: &str, was: &str) -> bool {
     match k {
         "from" => value.split_whitespace().eq(was.split_whitespace()),
-        "partner" => {
+        "partner" | "viewFactors" => {
             let trimmed = |v: &str| crate::forms::parts(v, 2).iter().map(|p| p.trim().to_string()).collect::<Vec<_>>();
             trimmed(value) == trimmed(was)
         }

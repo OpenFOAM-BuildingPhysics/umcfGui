@@ -3774,6 +3774,19 @@ fn the_workflow_cards_fill_from_the_description() {
     // Emptied: taken away, its role's then.
     set(&mut h, "viewFactors", "|");
     assert_eq!(form(&h).params(spec).unwrap(), json!({"region": "air", "patch": "ground", "viewFactors": null}));
+    // Through Edit as JSON and back unchanged: left out, so still not sent.
+    let mut f = form(&h);
+    f.values.insert("viewFactors", "300|12.5".into());
+    let j = f.json_view(spec).unwrap();
+    assert!(j.get("viewFactors").is_none(), "{j}");
+    f.fill(spec, &j).unwrap();
+    assert_eq!(f.values["viewFactors"], "300|12.5");
+    assert!(f.params(spec).unwrap().get("viewFactors").is_none());
+    // A value the field can't show: sent as it is (the command refuses it), not taken for null.
+    let mut bad = j.clone();
+    bad["viewFactors"] = json!("bad");
+    f.fill(spec, &bad).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!("bad"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

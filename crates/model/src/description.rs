@@ -1244,7 +1244,7 @@ const VIEW_FACTORS_IS: &str = "is { nFacesInCoarsestLevel <whole number>; [featu
 
 /// A patch's `viewFactors`: `nFacesInCoarsestLevel`, and `featureAngle` (0 without it, as
 /// OpenFOAM reads it).
-fn read_agglomeration(body: &umcf_foam_dict::Dict) -> Result<crate::view_factors::Agglomeration, String> {
+pub(crate) fn read_agglomeration(body: &umcf_foam_dict::Dict) -> Result<crate::view_factors::Agglomeration, String> {
     let mut faces = None;
     let mut angle = None;
     for item in &body.items {
