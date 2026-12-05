@@ -99,6 +99,12 @@ fn described(
                 ("partner", partner),
                 ("from", from),
                 ("type", p.kind.clone().unwrap_or_default()),
+                (
+                    "viewFactors",
+                    p.view_factors
+                        .map(|a| format!("{}|{}", a.faces, umcf_model::blocks::number(a.feature_angle)))
+                        .unwrap_or_default(),
+                ),
             ])
         }
         "workflow.material" => {
@@ -186,12 +192,12 @@ fn described(
 }
 
 /// Whether field `k` holds the same in `value` as in `was`, as the form sends it: sources
-/// (`from`) by their names however spaced, a partner (`region|patch`) by its parts trimmed,
+/// (`from`) by their names however spaced, a partner (`region|patch`) and view factors (`faces|angle`) by their parts trimmed,
 /// the others trimmed.
 fn same(k: &str, value: &str, was: &str) -> bool {
     match k {
         "from" => value.split_whitespace().eq(was.split_whitespace()),
-        "partner" => {
+        "partner" | "viewFactors" => {
             let trimmed = |v: &str| crate::forms::parts(v, 2).iter().map(|p| p.trim().to_string()).collect::<Vec<_>>();
             trimmed(value) == trimmed(was)
         }
@@ -276,7 +282,7 @@ fn merge_table(k: &str, value: &str, was: &str, now: &str) -> Option<String> {
 fn card_fields(id: &str) -> &'static [&'static str] {
     match id {
         "workflow.region" => &["kind"],
-        "workflow.patch" => &["role", "partner", "from", "type"],
+        "workflow.patch" => &["role", "partner", "from", "type", "viewFactors"],
         "workflow.material" => &["model"],
         "workflow.zone" => &["min", "max", "surface", "outside"],
         "material.set" => &["coefficients"],

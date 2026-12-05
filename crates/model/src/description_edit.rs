@@ -23,6 +23,9 @@ pub struct PatchEdit {
     pub from: Option<Vec<String>>,
     /// Its type, over the one its role gives; `Some(None)` takes it away.
     pub kind: Option<Option<String>>,
+    /// How `faceAgglomerate` coarsens it, a patch of the radiation region; `Some(None)` takes
+    /// it away (its role's then).
+    pub view_factors: Option<Option<crate::view_factors::Agglomeration>>,
 }
 
 /// What an edit did, besides the change itself.
@@ -136,6 +139,34 @@ fn unended(doc: &Document, path: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// What a patch's `viewFactors` entry holds that setting its numbers would lose: a macro or
+/// directive given for it or in it, a key other than its two, a value that isn't one plain word.
+fn view_factors_other(e: &umcf_foam_dict::Entry) -> Option<String> {
+    let Some(body) = e.dict() else {
+        let text = e.value_text().unwrap_or_default();
+        let t = text.trim();
+        return (t.starts_with('$') || t.starts_with('#')).then(|| format!("`{t}`"));
+    };
+    for item in &body.items {
+        let umcf_foam_dict::Item::Entry(x) = item else {
+            return Some(format!("`{}`", item.to_string().trim()));
+        };
+        if !["nFacesInCoarsestLevel", "featureAngle"].contains(&x.key()) {
+            return Some(format!("another key ({})", x.key()));
+        }
+        // Twice: one set, the other left, which the description doesn't read.
+        if body.items.iter().filter(|i| matches!(i, umcf_foam_dict::Item::Entry(y) if y.key() == x.key())).count() > 1 {
+            return Some(format!("{} given twice", x.key()));
+        }
+        let v = x.value_text().unwrap_or_default();
+        let v = v.trim();
+        if v.is_empty() || v.starts_with('$') || v.starts_with('#') || v.contains(char::is_whitespace) {
+            return Some(format!("{} given as `{v}`", x.key()));
+        }
+    }
+    None
+}
+
 /// The entry at `path` written again on one line with `changes` (`key`, its new value or
 /// `None` to take it out), as the description writes a patch or a material: `{ role inlet; }`.
 /// What else it holds is kept as it is written (a value the reader can't read, a quoted name, a
@@ -156,7 +187,7 @@ fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -
             match changes.iter().find(|(k, _)| *k == entry.key()) {
                 Some((k, v)) => {
                     if let Some(v) = v {
-                        parts.push(format!("{k} {v};"));
+                        parts.push(part(k, v));
                     }
                     done.push(k);
                 }
@@ -166,10 +197,16 @@ fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -
     }
     for (k, v) in changes {
         if let (false, Some(v)) = (done.contains(k), v) {
-            parts.push(format!("{k} {v};"));
+            parts.push(part(k, v));
         }
     }
     Some(if parts.is_empty() { "{ }".to_string() } else { format!("{{ {} }}", parts.join(" ")) })
+}
+
+/// `key value;`, or `key { … }` for a dictionary, which ends at its `}` (a `;` after it would
+/// be a stray one of its own).
+fn part(k: &str, v: &str) -> String {
+    if v.starts_with('{') { format!("{k} {v}") } else { format!("{k} {v};") }
 }
 
 impl Case {
@@ -284,7 +321,7 @@ impl Case {
         }
         if edit == &PatchEdit::default() {
             return Err(refuse(
-                "nothing to change: give a role, a partner, the patches it is made of, a type or a new name".into(),
+                "nothing to change: give a role, a partner, the patches it is made of, a type, view factors or a new name".into(),
             ));
         }
         // A type is read only with from: neither left without the other.
@@ -303,13 +340,39 @@ impl Case {
                 )));
             }
         }
+        if let Some(Some(a)) = &edit.view_factors
+            && let Some(why) = a.problem()
+        {
+            return Err(refuse(format!("patch {patch} of region {region}: {why}")));
+        }
         let doc = self.editable()?;
         if !once(doc, &["regions", region])? {
             return Err(refuse(format!("region {region} is not in {PATH}: describe it first")));
         }
+        // Read for the radiation region's patches only.
+        if matches!(edit.view_factors, Some(Some(_))) {
+            once(doc, &["radiation", "region"])?;
+            let rad = doc.value(&["radiation", "region"]).map(|v| unquote(&v).to_string());
+            if rad.as_deref() != Some(region) {
+                return Err(refuse(format!(
+                    "patch {patch} of region {region}: viewFactors is read only for the patches of the radiation region ({})",
+                    rad.map_or_else(|| format!("{PATH} runs none"), |r| format!("{r} in {PATH}"))
+                )));
+            }
+        }
         let there = once(doc, &["regions", region, "patches", patch])?;
         let base = ["regions", region, "patches", patch];
         if there {
+            once(doc, &[&base[..], &["viewFactors"]].concat())?;
+            // One there holding what setting it would lose (another key, a macro, a directive):
+            // refused, left as it is. A number out of range is set over.
+            if let Some(Some(_)) = edit.view_factors
+                && let Some(what) = doc.get(&[&base[..], &["viewFactors"]].concat()).and_then(view_factors_other)
+            {
+                return Err(refuse(format!(
+                    "patch {patch} of region {region}: its viewFactors in {PATH} holds {what}, which setting it would lose: mend it by hand"
+                )));
+            }
             once(doc, &[&base[..], &["role"]].concat())?;
             once(doc, &[&base[..], &["partner"]].concat())?;
             once(doc, &[&base[..], &["from"]].concat())?;
@@ -384,6 +447,7 @@ impl Case {
             edit.partner.as_ref().map(|p| ("partner", p.as_ref().map(|(r, q)| format!("( {r} {q} )")))),
             from.as_ref().map(|f| ("from", (!f.is_empty()).then(|| format!("( {} )", f.join(" "))))),
             edit.kind.as_ref().map(|t| ("type", t.clone())),
+            edit.view_factors.map(|a| ("viewFactors", a.map(|a| a.entry()))),
         ]
         .into_iter()
         .flatten()
@@ -396,6 +460,23 @@ impl Case {
                 None => {
                     for (k, v) in &changes {
                         let path = [&base[..], &[*k]].concat();
+                        // A patch's view factors there as a dictionary of its two numbers (and
+                        // comments): the numbers set in it, its comments kept (one holding more
+                        // is refused above).
+                        if let (true, Some(Some(a))) = (*k == "viewFactors", edit.view_factors)
+                            && self
+                                .editable()?
+                                .get(&path)
+                                .is_some_and(|e| e.dict().is_some() && view_factors_other(e).is_none())
+                        {
+                            for (key, value) in [
+                                ("nFacesInCoarsestLevel", a.faces.to_string()),
+                                ("featureAngle", crate::blocks::number(a.feature_angle)),
+                            ] {
+                                self.set(PATH, &[&path[..], &[key]].concat(), &value)?;
+                            }
+                            continue;
+                        }
                         match v {
                             Some(v) => self.set(PATH, &path, v)?,
                             None => {

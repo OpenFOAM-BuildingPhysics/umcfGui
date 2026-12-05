@@ -222,6 +222,7 @@ fn written_and_read_back_it_is_the_same() {
             RootStep::SnappyHexMesh("system/snappyHexMeshDict.street".into()),
         ]));
         r.patches.push(PatchDesc {
+            view_factors: None,
             name: "with space".into(),
             role: Some(Role::Interior),
             partner: None,
@@ -284,6 +285,7 @@ fn odd_names_come_back_as_they_were() {
                 mesh: Some(MeshBuild::Block),
                 steps: vec![RegionStep::SetFields { restore: vec![(format!("0/{odd}.bak"), odd.into())] }],
                 patches: vec![PatchDesc {
+                    view_factors: None,
                     name: odd.into(),
                     role: Some(Role::Coupled),
                     partner: Some((odd.into(), odd.into())),

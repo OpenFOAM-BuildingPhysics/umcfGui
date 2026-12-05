@@ -57,6 +57,7 @@ fn a_role_changes_one_line_and_keeps_the_rest() {
 fn a_patch_is_added_and_partnered() {
     let (_, mut c) = described();
     let edit = PatchEdit {
+        view_factors: None,
         role: Some(Some(Role::Coupled)),
         partner: Some(Some(("street".into(), "roof".into()))),
         rename: None,
@@ -214,6 +215,7 @@ fn a_patch_laid_out_by_hand_keeps_its_comments() {
     assert!(text.contains("// the wind comes from here"));
     c.put_description(&fs, &text, false).unwrap();
     let edit = PatchEdit {
+        view_factors: None,
         role: Some(Some(Role::Side)),
         partner: Some(Some(("air".into(), "east".into()))),
         rename: None,
@@ -364,6 +366,7 @@ fn a_self_coupled_patch_renamed_with_a_new_partner_keeps_it() {
     let selfish = PatchEdit { partner: Some(Some(("air".into(), "odd".into()))), ..PatchEdit::default() };
     c.describe_patch("air", "odd", &selfish).unwrap();
     let edit = PatchEdit {
+        view_factors: None,
         rename: Some("even".into()),
         partner: Some(Some(("street".into(), "x".into()))),
         role: None,
@@ -377,7 +380,14 @@ fn a_self_coupled_patch_renamed_with_a_new_partner_keeps_it() {
     // Coupled to itself again, then renamed with its partner taken away: none.
     let selfish = PatchEdit { partner: Some(Some(("air".into(), "even".into()))), ..PatchEdit::default() };
     c.describe_patch("air", "even", &selfish).unwrap();
-    let edit = PatchEdit { rename: Some("third".into()), partner: Some(None), role: None, from: None, kind: None };
+    let edit = PatchEdit {
+        view_factors: None,
+        rename: Some("third".into()),
+        partner: Some(None),
+        role: None,
+        from: None,
+        kind: None,
+    };
     c.describe_patch("air", "even", &edit).unwrap();
     let p = read(&c).region("air").unwrap().patches.iter().find(|p| p.name == "third").cloned().unwrap();
     assert_eq!(p.partner, None);
@@ -554,6 +564,7 @@ fn a_snappy_surface_changes_alone() {
 fn a_patch_another_is_made_of_isnt_renamed() {
     let (fs, mut c) = described();
     let edit = |from: Option<Vec<String>>, rename: Option<&str>| PatchEdit {
+        view_factors: None,
         role: None,
         partner: None,
         rename: rename.map(str::to_string),
