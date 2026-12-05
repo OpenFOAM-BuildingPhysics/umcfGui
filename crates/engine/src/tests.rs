@@ -5110,6 +5110,26 @@ fn the_radiation_regions_view_factors_dict_is_edited_in_place() {
         assert!(problems.is_empty(), "{problems:?}");
         let top = d.region("vegetation").unwrap().patches.iter().find(|p| p.name == "top").unwrap();
         assert_eq!(top.view_factors, Some(umcf_model::view_factors::Agglomeration { faces: 90, feature_angle: 5.0 }));
+        // A number twice in it: refused, kept.
+        let twice = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string().replacen(
+            "featureAngle 5;",
+            "featureAngle 5; featureAngle 6;",
+            1,
+        );
+        std::fs::write(dir.join("system/umcfWorkflow"), &twice).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let e = s
+            .execute(
+                "workflow.patch",
+                &json!({"region": "vegetation", "patch": "top", "viewFactors": {"nFacesInCoarsestLevel": 95}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("holds featureAngle given twice"), "{e}");
+        assert_eq!(s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string(), twice);
+        let w = twice.replacen("featureAngle 5; featureAngle 6;", "featureAngle 5;", 1);
+        std::fs::write(dir.join("system/umcfWorkflow"), &w).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
         // A macro for it: refused, kept.
         let w = s.case().unwrap().dict("system/umcfWorkflow").unwrap().to_string();
         let a = w.find("viewFactors\n").unwrap();

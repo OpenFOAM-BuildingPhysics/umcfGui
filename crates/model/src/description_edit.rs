@@ -139,12 +139,6 @@ fn unended(doc: &Document, path: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The entry at `path` written again on one line with `changes` (`key`, its new value or
-/// `None` to take it out), as the description writes a patch or a material: `{ role inlet; }`.
-/// What else it holds is kept as it is written (a value the reader can't read, a quoted name, a
-/// key it doesn't know); a new key goes last. `None` when it can't be: the entry isn't one line
-/// of entries without comments (a macro, a directive, a dictionary laid out by hand), or isn't a
-/// dictionary; then it is edited key by key.
 /// What a patch's `viewFactors` entry holds that setting its numbers would lose: a macro or
 /// directive given for it or in it, a key other than its two, a value that isn't one plain word.
 fn view_factors_other(e: &umcf_foam_dict::Entry) -> Option<String> {
@@ -160,6 +154,10 @@ fn view_factors_other(e: &umcf_foam_dict::Entry) -> Option<String> {
         if !["nFacesInCoarsestLevel", "featureAngle"].contains(&x.key()) {
             return Some(format!("another key ({})", x.key()));
         }
+        // Twice: one set, the other left, which the description doesn't read.
+        if body.items.iter().filter(|i| matches!(i, umcf_foam_dict::Item::Entry(y) if y.key() == x.key())).count() > 1 {
+            return Some(format!("{} given twice", x.key()));
+        }
         let v = x.value_text().unwrap_or_default();
         let v = v.trim();
         if v.is_empty() || v.starts_with('$') || v.starts_with('#') || v.contains(char::is_whitespace) {
@@ -169,6 +167,12 @@ fn view_factors_other(e: &umcf_foam_dict::Entry) -> Option<String> {
     None
 }
 
+/// The entry at `path` written again on one line with `changes` (`key`, its new value or
+/// `None` to take it out), as the description writes a patch or a material: `{ role inlet; }`.
+/// What else it holds is kept as it is written (a value the reader can't read, a quoted name, a
+/// key it doesn't know); a new key goes last. `None` when it can't be: the entry isn't one line
+/// of entries without comments (a macro, a directive, a dictionary laid out by hand), or isn't a
+/// dictionary; then it is edited key by key.
 fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut done: Vec<&str> = Vec::new();

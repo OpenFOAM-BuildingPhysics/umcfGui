@@ -3791,6 +3791,15 @@ fn the_workflow_cards_fill_from_the_description() {
     bad["viewFactors"] = json!({});
     f.fill(spec, &bad).unwrap();
     assert_eq!(f.params(spec).unwrap()["viewFactors"], json!({}));
+    // The case's numbers typed again: what was held given up, nothing sent.
+    f.values.insert("viewFactors", "300|12.5".into());
+    assert!(f.params(spec).unwrap().get("viewFactors").is_none());
+    assert!(f.json_view(spec).unwrap().get("viewFactors").is_none());
+    // Without its featureAngle (0 by the command): sent so.
+    let mut only = j.clone();
+    only["viewFactors"] = json!({"nFacesInCoarsestLevel": 70});
+    f.fill(spec, &only).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!({"nFacesInCoarsestLevel": 70}));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

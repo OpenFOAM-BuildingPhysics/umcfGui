@@ -1267,7 +1267,7 @@ static SPECS: &[Spec] = &[
                 "viewFactors",
                 "View factors",
                 Kind::NumberMap(&["nFacesInCoarsestLevel", "featureAngle"]),
-                "A patch of the radiation region: how faceAgglomerate coarsens it (faces in the coarsest level, feature angle in degrees); empty: by its role",
+                "A patch of the radiation region: how faceAgglomerate coarsens it (faces in the coarsest level, feature angle in degrees, 0 when only it is empty); empty: by its role",
             ),
             field(
                 "name",
@@ -1657,6 +1657,8 @@ impl FormState {
                 // Numbers by name filled from the case and left so: not sent (a patch's view
                 // factors, with its role changed).
                 if matches!(f.kind, Kind::NumberMap(_)) && v.iter().map(|x| x.trim()).eq(was.iter().map(|x| x.trim())) {
+                    // (What Edit as JSON held is given up for them.)
+                    out.remove(f.key);
                     continue;
                 }
                 if let Kind::NumberMap(keys) = f.kind {
@@ -1664,6 +1666,10 @@ impl FormState {
                     for (p, k) in v.iter().zip(keys.iter()) {
                         let p = p.trim();
                         if p.is_empty() {
+                            // A patch's featureAngle may be left out (0).
+                            if *k == "featureAngle" {
+                                continue;
+                            }
                             return Err(format!("{}: give all {} (none to leave them)", f.label, keys.len()));
                         }
                         let n = serde_json::from_str::<Value>(p)
@@ -1762,6 +1768,16 @@ impl FormState {
         let mut v = self.params_for(spec, false)?;
         if let Some(o) = v.as_object_mut() {
             for (k, x) in &self.extra {
+                // Numbers by name typed since: what was held for the field is given up (as OK
+                // gives it up).
+                let typed = spec.fields.iter().any(|f| {
+                    f.key == k.as_str()
+                        && matches!(f.kind, Kind::NumberMap(_))
+                        && self.values.get(f.key).is_some_and(|v| v.split(PARTS).any(|p| !p.trim().is_empty()))
+                });
+                if typed {
+                    continue;
+                }
                 o.entry(k.clone()).or_insert_with(|| x.clone());
             }
         }
