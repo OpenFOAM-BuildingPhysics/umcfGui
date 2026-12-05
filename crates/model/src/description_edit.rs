@@ -145,6 +145,30 @@ fn unended(doc: &Document, path: &[&str]) -> Result<()> {
 /// key it doesn't know); a new key goes last. `None` when it can't be: the entry isn't one line
 /// of entries without comments (a macro, a directive, a dictionary laid out by hand), or isn't a
 /// dictionary; then it is edited key by key.
+/// What a patch's `viewFactors` entry holds that setting its numbers would lose: a macro or
+/// directive given for it or in it, a key other than its two, a value that isn't one plain word.
+fn view_factors_other(e: &umcf_foam_dict::Entry) -> Option<String> {
+    let Some(body) = e.dict() else {
+        let text = e.value_text().unwrap_or_default();
+        let t = text.trim();
+        return (t.starts_with('$') || t.starts_with('#')).then(|| format!("`{t}`"));
+    };
+    for item in &body.items {
+        let umcf_foam_dict::Item::Entry(x) = item else {
+            return Some(format!("`{}`", item.to_string().trim()));
+        };
+        if !["nFacesInCoarsestLevel", "featureAngle"].contains(&x.key()) {
+            return Some(format!("another key ({})", x.key()));
+        }
+        let v = x.value_text().unwrap_or_default();
+        let v = v.trim();
+        if v.is_empty() || v.starts_with('$') || v.starts_with('#') || v.contains(char::is_whitespace) {
+            return Some(format!("{} given as `{v}`", x.key()));
+        }
+    }
+    None
+}
+
 fn one_line(doc: &Document, path: &[&str], changes: &[(&str, Option<String>)]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut done: Vec<&str> = Vec::new();
@@ -330,6 +354,15 @@ impl Case {
         let base = ["regions", region, "patches", patch];
         if there {
             once(doc, &[&base[..], &["viewFactors"]].concat())?;
+            // One there holding what setting it would lose (another key, a macro, a directive):
+            // refused, left as it is. A number out of range is set over.
+            if let Some(Some(_)) = edit.view_factors
+                && let Some(what) = doc.get(&[&base[..], &["viewFactors"]].concat()).and_then(view_factors_other)
+            {
+                return Err(refuse(format!(
+                    "patch {patch} of region {region}: its viewFactors in {PATH} holds {what}, which setting it would lose: mend it by hand"
+                )));
+            }
             once(doc, &[&base[..], &["role"]].concat())?;
             once(doc, &[&base[..], &["partner"]].concat())?;
             once(doc, &[&base[..], &["from"]].concat())?;
@@ -417,15 +450,14 @@ impl Case {
                 None => {
                     for (k, v) in &changes {
                         let path = [&base[..], &[*k]].concat();
-                        // A patch's view factors there as a dictionary that reads (its two
-                        // numbers, comments): the numbers set in it, its comments kept. One that
-                        // doesn't read (other keys, a macro) is written whole, as it would be read.
+                        // A patch's view factors there as a dictionary of its two numbers (and
+                        // comments): the numbers set in it, its comments kept (one holding more
+                        // is refused above).
                         if let (true, Some(Some(a))) = (*k == "viewFactors", edit.view_factors)
                             && self
                                 .editable()?
                                 .get(&path)
-                                .and_then(|e| e.dict())
-                                .is_some_and(|b| crate::description::read_agglomeration(b).is_ok())
+                                .is_some_and(|e| e.dict().is_some() && view_factors_other(e).is_none())
                         {
                             for (key, value) in [
                                 ("nFacesInCoarsestLevel", a.faces.to_string()),

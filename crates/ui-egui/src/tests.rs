@@ -3787,6 +3787,10 @@ fn the_workflow_cards_fill_from_the_description() {
     bad["viewFactors"] = json!("bad");
     f.fill(spec, &bad).unwrap();
     assert_eq!(f.params(spec).unwrap()["viewFactors"], json!("bad"));
+    // An empty one too: held, not taken for null.
+    bad["viewFactors"] = json!({});
+    f.fill(spec, &bad).unwrap();
+    assert_eq!(f.params(spec).unwrap()["viewFactors"], json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

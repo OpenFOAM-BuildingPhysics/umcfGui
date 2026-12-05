@@ -584,7 +584,8 @@ pub(crate) fn grid_text(kind: Kind, v: &Value, start: &str) -> Option<String> {
         }
         Kind::NumberMap(keys) => {
             let m = v.as_object()?;
-            if !m.keys().all(|k| keys.contains(&k.as_str())) || !m.values().all(numeric) {
+            // An empty one too is held, for the command to refuse (not taken for null).
+            if m.is_empty() || !m.keys().all(|k| keys.contains(&k.as_str())) || !m.values().all(numeric) {
                 return None;
             }
             Some(

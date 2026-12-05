@@ -206,10 +206,10 @@ fn view_factors(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
             "doesn't load as a dictionary (or is a directory): workflow.dictionaries can't write it until it is mended or removed".to_string()
         }
         None if case.exists(&path).is_none() => {
-            "whether it is there isn't known (the case is too large to list): workflow.dictionaries writes it if it isn't there, and leaves one that doesn't load".to_string()
+            "whether it is there isn't known (the case is too large to list, or its directory couldn't be listed): workflow.dictionaries writes it if it isn't there, and leaves one that doesn't load".to_string()
         }
         None => format!(
-            "not there: faceAgglomerate stops without it; workflow.dictionaries writes it from the patches of region {name}"
+            "not there: faceAgglomerate stops without it when the scripts give it this file (as umcfGui's do); workflow.dictionaries writes it from the patches of region {name}"
         ),
         Some(doc) => {
             let have = doc.to_string();
