@@ -124,7 +124,7 @@ named by the description too: a solid's materials, the tree zone.
 | Geometry: the STL surfaces, the blocks, refinement levels, layers, extrusion thicknesses | settings in `umcfWorkflow`, written into the meshing dictionaries |
 | A region's `blockMeshDict` (the one its `mesh` reads) | generated from its `blocks` by `mesh.block` ([the workflow](user-guide/workflow.md#blocks)) |
 | `createPatchDict`, `changeDictionaryDict`, `topoSetDict` (or the `setSet` batch), `viewFactorsDict`, `setFieldsDict` | generated from `umcfWorkflow` (`changeDictionaryDict`, `createPatchDict`, `topoSetDict` or the `setSet` batch, the last from each region's cell zones, and `viewFactorsDict`, from the radiation region's patches, so far: `workflow.dictionaries`) |
-| `0.orig/<region>/`: the initial fields with an entry per patch, by role, and the tables there (`Tambient`, `wambient`, `cloudCover`, …) | the fields' entries generated for patches that have none, then set by the user and kept: `bc.set` sets a condition in the start time's field today, and will set it in `0.orig` too (see [the fields](#the-fields)); the tables from the site and weather data (row 9) or the user |
+| `0.orig/<region>/`: the initial fields with an entry per patch, by role, and the tables there (`Tambient`, `wambient`, `cloudCover`, …) | the fields' entries generated for patches that have none (so far: `workflow.dictionaries` copies another patch's of the role, else gives the role's, in `0.orig/<region>`, else the start time's, and `<region>.bckp`), then set by the user and kept: `bc.set` sets a condition in the start time's field today, and will set it in `0.orig` too (see [the fields](#the-fields)); the tables from the site and weather data (row 9) or the user |
 | The materials' entries in `buildingMaterials` (`transportProperties` of each solid) | added with the material from a library of materials with their coefficients, then edited by the user |
 | `Allprepare`, `Allrun`, `Allclean` | generated, for the version in `umcfWorkflow` |
 | Solver dictionaries (`fvSchemes`, `fvSolution`, physical properties, run controls) | the user, as now (templates for a new case) |
@@ -151,8 +151,11 @@ field the solver and its chosen models read ([fields per region](case-requiremen
 with an entry for every patch.
 
 The fields in `0.orig` are edited, never written over: a change to the description adds the
-entries of new patches (by role), renames the entries of renamed patches and removes those of
-removed ones, each a lossless edit of the kind `patch.set` and `bc.set` make now. The conditions the
+entries of new patches (by role: `workflow.dictionaries` does so far, see
+[the fields](user-guide/workflow.md#the-fields)), renames the entries of renamed patches and
+removes those of removed ones, each a lossless edit of the kind `patch.set` and `bc.set` make
+now. A patch whose role's entries read data by its own name (mesoscale model data through
+`timeVaryingMappedFixedValue`) gets no copy: it needs data of its own. The conditions the
 user set stay; for that `bc.set`, which sets a condition in the start time's field today, will set
 it in `0.orig` too. A missing field is made from its role's defaults.
 
