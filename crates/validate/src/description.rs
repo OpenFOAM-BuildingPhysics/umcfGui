@@ -157,10 +157,12 @@ pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
 
 /// `workflow.view-factors`: the radiation region's `viewFactorsDict` against what
 /// `workflow.dictionaries` writes from its patches ([`umcf_model::view_factors`]): one that
-/// can't be written (a patch's numbers out of range, a name that isn't plain), one missing or
-/// that doesn't load, one umcfGui wrote that isn't what it writes now, and the case's own whose
-/// patches' numbers aren't the description's, or that can't be edited in place. A region not
-/// described, or without patches yet, is left to `workflow.dictionaries`' note.
+/// can't be written (a name that isn't plain), one missing or that doesn't load, one umcfGui
+/// wrote that isn't what it writes now, and the case's own whose patches' numbers aren't the
+/// description's, or that can't be edited in place. A region not described, or without patches
+/// yet, is left to `workflow.dictionaries`' note; without a version the dictionary isn't
+/// compared. Only run when the description reads without problems (numbers out of range are
+/// one, under `workflow.description`).
 fn view_factors(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
     use umcf_model::view_factors as vf;
     // Another region's patches with viewFactors (radiation moved or taken out): not read.
