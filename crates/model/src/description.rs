@@ -135,6 +135,9 @@ pub struct PatchDesc {
     /// Its type (`type`) for `createPatch` to make it of, over the one its role gives: a
     /// plain wall without a partner (the canyons' `buildings`), or a patch without a role.
     pub kind: Option<String>,
+    /// How `faceAgglomerate` coarsens it, a patch of the radiation region
+    /// ([`crate::view_factors`]); `None`: by its role.
+    pub view_factors: Option<crate::view_factors::Agglomeration>,
 }
 
 /// A solid's material: the cell zone of its name is built of it
@@ -271,7 +274,14 @@ impl Description {
                 if role.is_none() {
                     notes.push(format!("region {name}, patch {}: no role could be told ({})", p.name, p.kind));
                 }
-                patches.push(PatchDesc { name: p.name.clone(), role, partner, from: Vec::new(), kind: None });
+                patches.push(PatchDesc {
+                    view_factors: None,
+                    name: p.name.clone(),
+                    role,
+                    partner,
+                    from: Vec::new(),
+                    kind: None,
+                });
             }
             let mut materials = Vec::new();
             if region.kind == RegionKind::Solid {
@@ -327,6 +337,7 @@ impl Description {
                 for n in g.patch_names() {
                     if !patches.iter().any(|p| p.name == n) {
                         patches.push(PatchDesc {
+                            view_factors: None,
                             name: n.to_string(),
                             role: None,
                             partner: None,
@@ -387,6 +398,11 @@ impl Description {
         }
         let (settings, settings_notes) = crate::settings::Settings::from_case(case);
         notes.extend(settings_notes);
+        if let Some(rad) = &wf.radiation
+            && let Some(r) = regions.iter_mut().find(|r| r.name == rad.region)
+        {
+            import_view_factors(case, r, &mut notes);
+        }
         let d = Description {
             version: case.layout.version,
             components: case_components(case),
@@ -539,6 +555,9 @@ impl Description {
                     }
                     if let Some(t) = &p.kind {
                         let _ = write!(body, " type {};", word(t));
+                    }
+                    if let Some(a) = &p.view_factors {
+                        let _ = write!(body, " viewFactors {};", a.entry());
                     }
                     let _ = writeln!(s, "            {:<15} {{{body} }}", word(&p.name));
                 }
@@ -995,7 +1014,7 @@ fn read_region(
                         }
                         match p.dict() {
                             Some(b) => r.patches.push(read_patch(&pname, b, &pat, problem)),
-                            None => problem(&pat, "is a dictionary: { role …; [partner ( region patch );] [from ( patch … );] [type …;] }".into()),
+                            None => problem(&pat, "is a dictionary: { role …; [partner ( region patch );] [from ( patch … );] [type …;] [viewFactors { … }] }".into()),
                         }
                     }
                 }
@@ -1120,7 +1139,14 @@ const FROM_IS: &str =
     "is ( patch … ): names, or quoted patterns OpenFOAM compiles, without quotes, backslashes, braces or spaces inside";
 
 fn read_patch(name: &str, body: &umcf_foam_dict::Dict, at: &str, problem: &mut impl FnMut(&str, String)) -> PatchDesc {
-    let mut p = PatchDesc { name: name.to_string(), role: None, partner: None, from: Vec::new(), kind: None };
+    let mut p = PatchDesc {
+        view_factors: None,
+        name: name.to_string(),
+        role: None,
+        partner: None,
+        from: Vec::new(),
+        kind: None,
+    };
     let mut seen = HashSet::new();
     for e in body.entries() {
         let here = format!("{at}/{}", e.key());
@@ -1167,6 +1193,11 @@ fn read_patch(name: &str, body: &umcf_foam_dict::Dict, at: &str, problem: &mut i
                 }
                 _ => problem(&here, FROM_IS.into()),
             },
+            "viewFactors" => match e.dict().map(read_agglomeration) {
+                Some(Ok(a)) => p.view_factors = Some(a),
+                Some(Err(why)) => problem(&here, why),
+                None => problem(&here, VIEW_FACTORS_IS.into()),
+            },
             _ => problem(&here, "is not a key of a patch".into()),
         }
     }
@@ -1175,6 +1206,68 @@ fn read_patch(name: &str, body: &umcf_foam_dict::Dict, at: &str, problem: &mut i
         p.kind = None;
     }
     p
+}
+
+/// The radiation region's patches' numbers from its `viewFactorsDict` (where the case's
+/// version reads it, else where either does): each patch with a plain entry of its own; one
+/// without gets its role's, noted.
+fn import_view_factors(case: &Case, r: &mut RegionDesc, notes: &mut Vec<String>) {
+    let versions: &[OfVersion] = match case.layout.version {
+        Some(v) => &[v][..],
+        None => &OfVersion::ALL[..],
+    };
+    let Some((path, doc)) = versions.iter().find_map(|v| {
+        let path = crate::view_factors::path(&r.name, *v);
+        case.dict(&path).map(|doc| (path, doc))
+    }) else {
+        return;
+    };
+    let mut by_role = Vec::new();
+    for p in &mut r.patches {
+        match crate::view_factors::read(doc, &p.name) {
+            Some(a) => p.view_factors = Some(a),
+            None => by_role.push(p.name.clone()),
+        }
+    }
+    if !by_role.is_empty() {
+        notes.push(format!(
+            "region {}: {path} has no plain entry of its own for {} {}: {} given by role",
+            r.name,
+            if by_role.len() == 1 { "patch" } else { "patches" },
+            by_role.join(", "),
+            if by_role.len() == 1 { "its numbers are" } else { "their numbers are" }
+        ));
+    }
+}
+
+const VIEW_FACTORS_IS: &str = "is { nFacesInCoarsestLevel <whole number>; [featureAngle <degrees>;] }";
+
+/// A patch's `viewFactors`: `nFacesInCoarsestLevel`, and `featureAngle` (0 without it, as
+/// OpenFOAM reads it).
+fn read_agglomeration(body: &umcf_foam_dict::Dict) -> Result<crate::view_factors::Agglomeration, String> {
+    let mut faces = None;
+    let mut angle = None;
+    for item in &body.items {
+        let umcf_foam_dict::Item::Entry(e) = item else { return Err(VIEW_FACTORS_IS.into()) };
+        let n = single(e);
+        match e.key() {
+            "nFacesInCoarsestLevel" if faces.is_none() => {
+                faces = Some(n.and_then(|t| t.parse::<u64>().ok()).ok_or_else(|| VIEW_FACTORS_IS.to_string())?)
+            }
+            "featureAngle" if angle.is_none() => {
+                angle = Some(n.and_then(|t| t.parse::<f64>().ok()).ok_or_else(|| VIEW_FACTORS_IS.to_string())?)
+            }
+            _ => return Err(VIEW_FACTORS_IS.into()),
+        }
+    }
+    let a = crate::view_factors::Agglomeration {
+        faces: faces.ok_or_else(|| VIEW_FACTORS_IS.to_string())?,
+        feature_angle: angle.unwrap_or(0.0),
+    };
+    match a.problem() {
+        Some(why) => Err(why),
+        None => Ok(a),
+    }
 }
 
 fn read_material(
@@ -1911,7 +2004,7 @@ fn import_created(
                 let mut seen = HashSet::new();
                 let from: Vec<String> = from.into_iter().filter(|f| seen.insert(f.clone())).collect();
                 imported.insert(patch.clone(), seen);
-                patches.push(PatchDesc { name: patch, role: None, partner: None, from, kind });
+                patches.push(PatchDesc { view_factors: None, name: patch, role: None, partner: None, from, kind });
             }
         }
     }

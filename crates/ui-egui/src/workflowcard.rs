@@ -99,6 +99,12 @@ fn described(
                 ("partner", partner),
                 ("from", from),
                 ("type", p.kind.clone().unwrap_or_default()),
+                (
+                    "viewFactors",
+                    p.view_factors
+                        .map(|a| format!("{}|{}", a.faces, umcf_model::blocks::number(a.feature_angle)))
+                        .unwrap_or_default(),
+                ),
             ])
         }
         "workflow.material" => {
@@ -276,7 +282,7 @@ fn merge_table(k: &str, value: &str, was: &str, now: &str) -> Option<String> {
 fn card_fields(id: &str) -> &'static [&'static str] {
     match id {
         "workflow.region" => &["kind"],
-        "workflow.patch" => &["role", "partner", "from", "type"],
+        "workflow.patch" => &["role", "partner", "from", "type", "viewFactors"],
         "workflow.material" => &["model"],
         "workflow.zone" => &["min", "max", "surface", "outside"],
         "material.set" => &["coefficients"],

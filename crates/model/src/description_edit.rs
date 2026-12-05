@@ -23,6 +23,9 @@ pub struct PatchEdit {
     pub from: Option<Vec<String>>,
     /// Its type, over the one its role gives; `Some(None)` takes it away.
     pub kind: Option<Option<String>>,
+    /// How `faceAgglomerate` coarsens it, a patch of the radiation region; `Some(None)` takes
+    /// it away (its role's then).
+    pub view_factors: Option<Option<crate::view_factors::Agglomeration>>,
 }
 
 /// What an edit did, besides the change itself.
@@ -284,7 +287,7 @@ impl Case {
         }
         if edit == &PatchEdit::default() {
             return Err(refuse(
-                "nothing to change: give a role, a partner, the patches it is made of, a type or a new name".into(),
+                "nothing to change: give a role, a partner, the patches it is made of, a type, view factors or a new name".into(),
             ));
         }
         // A type is read only with from: neither left without the other.
@@ -303,13 +306,30 @@ impl Case {
                 )));
             }
         }
+        if let Some(Some(a)) = &edit.view_factors
+            && let Some(why) = a.problem()
+        {
+            return Err(refuse(format!("patch {patch} of region {region}: {why}")));
+        }
         let doc = self.editable()?;
         if !once(doc, &["regions", region])? {
             return Err(refuse(format!("region {region} is not in {PATH}: describe it first")));
         }
+        // Read for the radiation region's patches only.
+        if matches!(edit.view_factors, Some(Some(_))) {
+            once(doc, &["radiation", "region"])?;
+            let rad = doc.value(&["radiation", "region"]).map(|v| unquote(&v).to_string());
+            if rad.as_deref() != Some(region) {
+                return Err(refuse(format!(
+                    "patch {patch} of region {region}: viewFactors is read only for the patches of the radiation region ({})",
+                    rad.map_or_else(|| format!("{PATH} runs none"), |r| format!("{r} in {PATH}"))
+                )));
+            }
+        }
         let there = once(doc, &["regions", region, "patches", patch])?;
         let base = ["regions", region, "patches", patch];
         if there {
+            once(doc, &[&base[..], &["viewFactors"]].concat())?;
             once(doc, &[&base[..], &["role"]].concat())?;
             once(doc, &[&base[..], &["partner"]].concat())?;
             once(doc, &[&base[..], &["from"]].concat())?;
@@ -384,6 +404,7 @@ impl Case {
             edit.partner.as_ref().map(|p| ("partner", p.as_ref().map(|(r, q)| format!("( {r} {q} )")))),
             from.as_ref().map(|f| ("from", (!f.is_empty()).then(|| format!("( {} )", f.join(" "))))),
             edit.kind.as_ref().map(|t| ("type", t.clone())),
+            edit.view_factors.map(|a| ("viewFactors", a.map(|a| a.entry()))),
         ]
         .into_iter()
         .flatten()

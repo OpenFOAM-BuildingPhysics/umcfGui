@@ -1237,7 +1237,7 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         id: "workflow.patch",
-        intro: "A patch of a region of system/umcfWorkflow: its role, its partner, the patches createPatch makes it of and their type, or a new name (a patch the region doesn't list is added).",
+        intro: "A patch of a region of system/umcfWorkflow: its role, its partner, the patches createPatch makes it of and their type, how faceAgglomerate coarsens it (the radiation region's), or a new name (a patch the region doesn't list is added).",
         fields: &[
             field("region", "Region", Kind::WorkflowRegion, "A region of system/umcfWorkflow"),
             field("patch", "Patch", Kind::Pick("a patch, or a new one"), "A patch of the region, or a new one"),
@@ -1261,6 +1261,12 @@ static SPECS: &[Spec] = &[
                 "Type",
                 Kind::Model,
                 "The type createPatch makes it of, over the one its role gives (wall for a plain wall); empty: by its role",
+            ),
+            field(
+                "viewFactors",
+                "View factors",
+                Kind::NumberMap(&["nFacesInCoarsestLevel", "featureAngle"]),
+                "A patch of the radiation region: how faceAgglomerate coarsens it (faces in the coarsest level, feature angle in degrees); empty: by its role",
             ),
             field(
                 "name",
@@ -1629,12 +1635,25 @@ impl FormState {
             }
             if let Kind::Numbers(labels) | Kind::Counts(labels) | Kind::NumberMap(labels) = f.kind {
                 let v = parts(self.values.get(f.key).map(String::as_str).unwrap_or(""), labels.len());
-                if v.iter().all(|p| p.trim().is_empty()) {
-                    continue;
-                }
                 // Left as the case has it: not sent (the settings).
                 let was = parts(self.initial.get(f.key).map(String::as_str).unwrap_or(""), labels.len());
+                if v.iter().all(|p| p.trim().is_empty()) {
+                    // Numbers by name filled from the case, emptied: taken away (a patch's view
+                    // factors, by its role then).
+                    if matches!(f.kind, Kind::NumberMap(_))
+                        && !spec.changed_only
+                        && was.iter().any(|p| !p.trim().is_empty())
+                    {
+                        out.insert(f.key.to_string(), Value::Null);
+                    }
+                    continue;
+                }
                 if spec.changed_only && v.iter().map(|x| x.trim()).eq(was.iter().map(|x| x.trim())) {
+                    continue;
+                }
+                // Numbers by name filled from the case and left so: not sent (a patch's view
+                // factors, with its role changed).
+                if matches!(f.kind, Kind::NumberMap(_)) && v.iter().map(|x| x.trim()).eq(was.iter().map(|x| x.trim())) {
                     continue;
                 }
                 if let Kind::NumberMap(keys) = f.kind {
