@@ -50,6 +50,7 @@ pub mod coupling;
 pub mod create_patch;
 pub mod description;
 pub mod description_edit;
+pub mod field_entries;
 pub mod material_edit;
 pub mod mesh_box;
 pub mod new_case;
@@ -538,6 +539,26 @@ pub fn is_constraint_type(kind: &str) -> bool {
     matches!(kind, "empty" | "symmetry" | "symmetryPlane" | "wedge")
 }
 
+/// The groups patch `name` of a mesh's `patches` is in: its `inGroups`, and the group OpenFOAM
+/// gives its type (`wall` for the wall types, the type for a constraint type); none for a patch
+/// the mesh doesn't have.
+pub fn patch_groups(patches: &[Patch], name: &str) -> Vec<String> {
+    patches
+        .iter()
+        .find(|m| m.name == name)
+        .map(|m| {
+            let mut g: Vec<String> = m.groups.iter().map(|x| umcf_foam_dict::unquote(x).to_string()).collect();
+            if is_wall_type(&m.kind) {
+                g.push("wall".to_string());
+            }
+            if is_constraint_type(&m.kind) {
+                g.push(m.kind.clone());
+            }
+            g
+        })
+        .unwrap_or_default()
+}
+
 /// Whether patch `p` is in group `g`: its `inGroups`, or the group OpenFOAM gives its type
 /// (`wall` for the wall types, the type for a constraint type).
 fn in_group(p: &Patch, g: &str) -> bool {
@@ -546,9 +567,97 @@ fn in_group(p: &Patch, g: &str) -> bool {
         || (is_constraint_type(&p.kind) && p.kind == g)
 }
 
+/// At most what giving `boundaryField` the entries `add` (as [`Case::fill_fields`] does) adds to
+/// `doc`'s text: each copy its whole source entry, each template its longest, and each line of
+/// one (at most 8) the widest indent it may take from those it's laid out like, a step more.
+fn entries_growth(doc: &umcf_foam_dict::Document, add: &[(String, field_entries::Source)]) -> u64 {
+    use field_entries::Source;
+    let last_line = |lead: &str| lead.rsplit('\n').next().unwrap_or("").len();
+    let bf_entry = doc.root.get("boundaryField");
+    let bf_dict = bf_entry.and_then(umcf_foam_dict::Entry::dict);
+    // Without an entry to be laid out like, a step more than boundaryField's own, which each
+    // later one then takes.
+    let pad = bf_entry
+        .map_or(0, |e| last_line(&e.key.lead) + 4)
+        .max(bf_dict.map_or(0, |bf| bf.items.iter().map(|i| last_line(&i.key_tok().lead)).max().unwrap_or(0)));
+    // A copy is the whole source entry (the comments before its braces too).
+    let source_len = |q: &str| {
+        bf_dict
+            .and_then(|bf| bf.items.iter().rfind(|i| matches!(i, umcf_foam_dict::Item::Entry(e) if e.key.text == q)))
+            .map_or(0, |i| i.to_string().len())
+    };
+    add.iter()
+        .map(|(p, source)| {
+            let body = match source {
+                Source::Patch(q) => source_len(q),
+                // The longest template is shorter.
+                Source::Role => 160,
+                Source::Constraint(kind) => kind.len(),
+                Source::None(_) => return 0,
+            };
+            (body as u64).saturating_add(p.len() as u64 + 16).saturating_add(8 * (pad as u64 + 8))
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Copies the `boundaryField` entry `source` (its last) as `name`, on a line of its own after
+/// the last of `after` (the source and the copies of it made before), indented like the source.
+fn copy_entry(
+    doc: &mut umcf_foam_dict::Document,
+    source: &str,
+    after: &[&str],
+    name: &str,
+) -> umcf_foam_field::Result<()> {
+    use umcf_foam_dict::{Item, Node};
+    let unsupported = |m: String| umcf_foam_field::Error::Unsupported(m);
+    let entry = doc.root.get_mut("boundaryField").ok_or_else(|| unsupported("no boundaryField".to_string()))?;
+    let Some(Node::Dict { body: bf, close, .. }) = entry.value.first_mut() else {
+        return Err(unsupported("boundaryField is not a dictionary".to_string()));
+    };
+    let from = bf
+        .items
+        .iter()
+        .rposition(|i| matches!(i, Item::Entry(e) if e.key.text == source))
+        .ok_or_else(|| unsupported(format!("no entry `{source}`")))?;
+    let at = bf
+        .items
+        .iter()
+        .rposition(|i| matches!(i, Item::Entry(e) if after.contains(&e.key.text.as_str())))
+        .unwrap_or(from)
+        .max(from);
+    let Some(Item::Entry(e)) = bf.items.get(from) else {
+        return Err(unsupported(format!("no entry `{source}`")));
+    };
+    let mut e = e.clone();
+    e.key.text = name.to_string();
+    // Indented like the source.
+    let indent: String = match e.key.lead.rsplit_once('\n') {
+        Some((_, last)) => last.chars().take_while(|c| *c == ' ' || *c == '\t').collect(),
+        None => "    ".to_string(),
+    };
+    // On a line of its own after the one it follows, without the comments before that one. A
+    // comment on the rest of that one's last line stays with it, unless a block comment goes on
+    // from there: then the copy goes before it.
+    let next = match bf.items.get_mut(at + 1) {
+        Some(item) => &mut item.key_tok_mut().lead,
+        None => &mut close.lead,
+    };
+    let split = next.find('\n').filter(|&i| !opens_block_comment(next.get(..i).unwrap_or("")));
+    e.key.lead = match split {
+        Some(i) => {
+            let same = next.get(..i).unwrap_or("").to_string();
+            *next = next.get(i..).unwrap_or("").to_string();
+            format!("{same}\n{indent}")
+        }
+        None => format!("\n{indent}"),
+    };
+    bf.items.insert(at + 1, Item::Entry(e));
+    Ok(())
+}
+
 /// The kind of condition a patch type takes: its own for a constraint type, `wall` for the wall
 /// types, else the type. A copied entry is only right between patches of one kind.
-fn condition_kind(kind: &str) -> &str {
+pub(crate) fn condition_kind(kind: &str) -> &str {
     match kind {
         k if is_wall_type(k) => "wall",
         "patch" | "mapped" | "mappedPatch" | "mappedExtrudedPatch" => "patch",
@@ -579,6 +688,21 @@ pub struct BcReport {
     /// Their kept entry brings in text from elsewhere, which isn't read here: the defaults were
     /// not set in it, and it may have no value.
     pub unfilled: Vec<String>,
+}
+
+/// What [`Case::fill_fields`] did to a directory of field files, by file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FillReport {
+    /// Each file given entries, and the patches given one (copied from another patch, or their
+    /// role's).
+    pub added: Vec<(String, Vec<String>)>,
+    /// Patches without an entry that get none, by file, and why ([`field_entries::why`]).
+    pub unfilled: Vec<(String, Vec<(String, field_entries::Why)>)>,
+    /// Patches without an entry of their own or of a group in a file whose entries by pattern,
+    /// `#include` or `$macro` may give them one: left, by file.
+    pub maybe: Vec<(String, Vec<String>)>,
+    /// Files that hold `boundaryField` but couldn't be read or edited here, and why.
+    pub unread: Vec<(String, String)>,
 }
 
 /// What [`Case::save`] writes for one file.
@@ -1556,6 +1680,195 @@ impl Case {
         Ok(BcReport { replaced: dropped, unfilled })
     }
 
+    /// Gives each patch region `r` describes an entry in each field file in `dir` (the region's
+    /// fields of `0.orig`, of the start time, or kept aside as `<region>.bckp`) that has none, of
+    /// its own or of a group it is in ([`field_entries::missing`]): the entry of another patch
+    /// of its role in that file, copied after it, else its role's. Every other byte is kept. A
+    /// file without `boundaryField` (a table) is passed over. [`Case::save`] writes them.
+    pub fn fill_fields(&mut self, fs: &dyn CaseFs, dir: &str, r: &description::RegionDesc) -> Result<FillReport> {
+        use field_entries::{Meshed, Source};
+        let start = self
+            .start
+            .as_ref()
+            .map(|t| if r.name.is_empty() { t.name.clone() } else { format!("{}/{}", t.name, r.name) });
+        if start.as_deref() == Some(dir) {
+            self.fields_read()?;
+        }
+        // Opened without its fields (field_bytes 0): none are edited either.
+        if self.options.field_bytes == 0 {
+            return Err(Error::Bc("the case was opened without its fields (open it with them)".to_string()));
+        }
+        let mesh: Option<Vec<Patch>> = self.region(&r.name).and_then(|c| c.patches.clone());
+        // Each meshed patch's type and groups, worked out once.
+        let by_name: std::collections::HashMap<String, Meshed> = mesh
+            .iter()
+            .flatten()
+            // A name given twice (a broken boundary): its first, as the checks take it.
+            .rev()
+            .map(|m| {
+                (
+                    m.name.clone(),
+                    Meshed { kind: m.kind.clone(), groups: patch_groups(mesh.as_deref().unwrap_or(&[]), &m.name) },
+                )
+            })
+            .collect();
+        let meshed = |p: &str| -> Option<Meshed> { by_name.get(p).cloned() };
+        let mut report = FillReport::default();
+        let names = fs.list(dir).map_err(|e| Error::Bc(format!("{dir} can't be listed ({e})")))?;
+        let cap = self.edit_cap();
+        let limits = umcf_foam_field::Limits { max_bytes: cap, ..Default::default() };
+        // As the start time's fields are read (not hidden files, `T.orig`, nor a compressed file
+        // beside a plain one of the same name), and not an editor's backup (`T~`) either, which
+        // the workflow.fields check passes over too.
+        let names: Vec<&String> = names
+            .iter()
+            .filter(|n| {
+                let plain = n.strip_suffix(".gz");
+                let bare = plain.unwrap_or(n);
+                !bare.starts_with('.')
+                    && !bare.ends_with(".orig")
+                    && !bare.ends_with('~')
+                    && !plain.is_some_and(|plain| names.iter().any(|m| m == plain))
+            })
+            .collect();
+        for name in names {
+            let path = format!("{dir}/{name}");
+            if !fs.is_file(&path) && !self.raw.contains_key(&path) {
+                continue;
+            }
+            // The same file as one already given its entries under another path (a linked
+            // <region>.bckp): editing it again would start from what it held before.
+            let same = fs.identity(&path).and_then(|id| {
+                self.raw
+                    .keys()
+                    .filter(|k| **k != path && k.ends_with(&format!("/{name}")))
+                    .find(|k| fs.identity(k).as_ref() == Some(&id))
+                    .cloned()
+            });
+            if let Some(other) = same {
+                report.unread.push((path, format!("it is the same file as {other}, edited there already")));
+                continue;
+            }
+            // A field says so near its start; a large file that doesn't is a table.
+            let looks_like_field = || {
+                fs.read_prefix(&path, 1 << 16, u64::MAX)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|b| b.starts_with(&[0x1f, 0x8b]) || b.windows(13).any(|w| w == b"boundaryField"))
+            };
+            let (bytes, base) = match self.edit_base(fs, &path) {
+                Ok((Some(b), base)) => (b, base),
+                Ok((None, _)) => continue,
+                Err(Error::Fs(FsError::TooLarge { .. })) => {
+                    if looks_like_field() {
+                        report.unread.push((path, "it is too large to be read here".to_string()));
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    report.unread.push((path, e.to_string()));
+                    continue;
+                }
+            };
+            let field = name.strip_suffix(".gz").unwrap_or(name).to_string();
+            let mut plan = None;
+            let out = umcf_foam_field::rewrite(&bytes, &limits, |doc| {
+                let Some(file) = field_entries::keys(doc) else { return Ok(()) };
+                let m = field_entries::missing(&field, r, &file, &meshed);
+                // What the entries add, before any is: within the cap the result is read back with.
+                let grows = entries_growth(doc, &m.add);
+                if (bytes.len() as u64).saturating_add(grows) > cap {
+                    return Err(umcf_foam_field::Error::Unsupported(
+                        "it would be too large to be read here once given its entries".to_string(),
+                    ));
+                }
+                let mut copies: Vec<(String, String)> = Vec::new();
+                for (p, source) in &m.add {
+                    let set = |doc: &mut Document, body: &str| {
+                        doc.set(&["boundaryField", p], body)
+                            .map_err(|e| umcf_foam_field::Error::Unsupported(e.to_string()))
+                    };
+                    match source {
+                        Source::Patch(q) => {
+                            let after: Vec<&str> = std::iter::once(q.as_str())
+                                .chain(copies.iter().filter(|(s, _)| s == q).map(|(_, n)| n.as_str()))
+                                .collect();
+                            copy_entry(doc, q, &after, p)?;
+                            copies.push((q.clone(), p.clone()));
+                        }
+                        Source::Role => {
+                            if let Some(t) = r
+                                .patches
+                                .iter()
+                                .find(|x| x.name == *p)
+                                .and_then(|x| x.role)
+                                .and_then(|role| field_entries::template(r.kind, &field, role))
+                            {
+                                set(doc, t)?;
+                            }
+                        }
+                        Source::Constraint(kind) => set(doc, &format!("{{ type {kind}; }}"))?,
+                        Source::None(_) => {}
+                    }
+                }
+                plan = Some(m);
+                Ok(())
+            });
+            let out = match out {
+                Ok(out) => out,
+                // Not a dictionary this can read (a table, a binary file): a field only when it says so.
+                Err(e) => {
+                    if bytes.windows(13).any(|w| w == b"boundaryField") || bytes.starts_with(&[0x1f, 0x8b]) {
+                        report.unread.push((path, format!("it can't be edited here ({e})")));
+                    }
+                    continue;
+                }
+            };
+            let Some(m) = plan else { continue };
+            let added: Vec<String> =
+                m.add.iter().filter(|(_, s)| !matches!(s, Source::None(_))).map(|(p, _)| p.clone()).collect();
+            let unfilled: Vec<(String, field_entries::Why)> = m
+                .add
+                .iter()
+                .filter_map(|(p, s)| match s {
+                    Source::None(w) => Some((p.clone(), w.clone())),
+                    _ => None,
+                })
+                .collect();
+            if !unfilled.is_empty() {
+                report.unfilled.push((path.clone(), unfilled));
+            }
+            if !m.maybe.is_empty() {
+                report.maybe.push((path.clone(), m.maybe));
+            }
+            if added.is_empty() {
+                continue;
+            }
+            // A file that can't be put or read back is noted; the others are given theirs.
+            let parsed = match Field::parse_with(&out, &limits) {
+                Ok(f) => f,
+                Err(e) => {
+                    report.unread.push((path, format!("it doesn't read back once edited ({e})")));
+                    continue;
+                }
+            };
+            if let Err(e) = self.put_based(&path, out, base) {
+                report.unread.push((path, e.to_string()));
+                continue;
+            }
+            if let Some(f) = self
+                .regions
+                .iter_mut()
+                .find(|x| x.name == r.name)
+                .and_then(|x| x.fields.iter_mut().find(|f| f.path == path))
+            {
+                *f = summarise(field.clone(), path.clone(), &parsed);
+            }
+            report.added.push((path, added));
+        }
+        Ok(report)
+    }
+
     /// The bytes a command edits a file from, read once, and the fingerprint of the file they
     /// were read from (what [`Case::save`] checks the disk against).
     fn edit_base(&self, fs: &dyn CaseFs, path: &str) -> Result<EditBase> {
@@ -2087,7 +2400,7 @@ impl Case {
     /// patch the mesh doesn't have yet without a word), unless the new patch is of a constraint
     /// type. [`Case::save`] writes it all.
     pub fn create_patch(&mut self, fs: &dyn CaseFs, region: &str, new: &NewPatch) -> Result<CreateReport> {
-        use umcf_foam_dict::{Entry, Item, Node};
+        use umcf_foam_dict::{Entry, Node};
         // The field files get the new patch's entry: they must be read to get it.
         self.fields_read()?;
         let r = self
@@ -2363,47 +2676,7 @@ impl Case {
                 report.unread.push(fpath);
                 continue;
             }
-            let out = self.rewrite_file(fs, &fpath, |doc| {
-                let unsupported = |m: String| umcf_foam_field::Error::Unsupported(m);
-                let entry =
-                    doc.root.get_mut("boundaryField").ok_or_else(|| unsupported("no boundaryField".to_string()))?;
-                let Some(Node::Dict { body: bf, close, .. }) = entry.value.first_mut() else {
-                    return Err(unsupported("boundaryField is not a dictionary".to_string()));
-                };
-                let at = bf
-                    .items
-                    .iter()
-                    .rposition(|i| matches!(i, Item::Entry(e) if e.key.text == source))
-                    .ok_or_else(|| unsupported(format!("no entry `{source}`")))?;
-                let Some(Item::Entry(e)) = bf.items.get(at) else {
-                    return Err(unsupported(format!("no entry `{source}`")));
-                };
-                let mut e = e.clone();
-                e.key.text = new.name.to_string();
-                // Indented like the source.
-                let indent: String = match e.key.lead.rsplit_once('\n') {
-                    Some((_, last)) => last.chars().take_while(|c| *c == ' ' || *c == '\t').collect(),
-                    None => "    ".to_string(),
-                };
-                // On a line of its own after the source, without the comments before that one. A
-                // comment on the rest of the source's last line stays with the source, unless a
-                // block comment goes on from there: then the copy goes before it.
-                let next = match bf.items.get_mut(at + 1) {
-                    Some(item) => &mut item.key_tok_mut().lead,
-                    None => &mut close.lead,
-                };
-                let split = next.find('\n').filter(|&i| !opens_block_comment(next.get(..i).unwrap_or("")));
-                e.key.lead = match split {
-                    Some(i) => {
-                        let same = next.get(..i).unwrap_or("").to_string();
-                        *next = next.get(i..).unwrap_or("").to_string();
-                        format!("{same}\n{indent}")
-                    }
-                    None => format!("\n{indent}"),
-                };
-                bf.items.insert(at + 1, Item::Entry(e));
-                Ok(())
-            })?;
+            let out = self.rewrite_file(fs, &fpath, |doc| copy_entry(doc, &source, &[source.as_str()], new.name))?;
             let parsed =
                 Field::parse_with(&out, &limits).map_err(|source| Error::Field { path: fpath.clone(), source })?;
             let summary = summarise(name, fpath.clone(), &parsed);

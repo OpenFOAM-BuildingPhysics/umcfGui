@@ -5419,8 +5419,17 @@ fn each_regions_change_dictionary_is_written_from_its_patches_roles_and_partners
         }
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
         s.execute("case.open", &json!({ "path": dir.to_str().unwrap() })).unwrap();
-        let e = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap_err().to_string();
-        assert!(e.contains("the mesh and steps of region street in system/umcfWorkflow run none of changeDictionary, createPatch, topoSet or setSet"), "{e}");
+        // It describes patches, whose fields may be given entries: not refused, its
+        // changeDictionaryDict noted.
+        let out = s.execute("workflow.dictionaries", &json!({"region": "street"})).unwrap();
+        assert_eq!(
+            out.data["notes"],
+            json!([
+                "region street has coupled patches, but its steps don't run changeDictionary: its dictionary isn't written"
+            ]),
+            "{}",
+            out.data
+        );
         let out = s.execute("workflow.dictionaries", &json!({"replace": true})).unwrap();
         assert!(
             out.data["notes"][0]
@@ -6316,4 +6325,202 @@ fn a_zone_holding_another_key_isnt_edited_over_it() {
         assert!(e.contains(lost) && e.contains("which the edit would lose"), "{e}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_fields_get_an_entry_for_each_described_patch_by_its_role() {
+    use umcf_model::description::{PatchDesc, Role};
+    for version in [8, 12] {
+        let dir = std::env::temp_dir().join(format!("umcf-engine-{}-fill-fields-{version}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::with_backup(".umcfgui/backup/test");
+        s.execute("case.new", &canyon_params(&dir, version)).unwrap();
+        let (mut d, _) = s.case().unwrap().description().unwrap();
+        let patch = |name: &str, role: Option<Role>| PatchDesc {
+            name: name.into(),
+            role,
+            partner: None,
+            from: Vec::new(),
+            kind: None,
+            view_factors: None,
+        };
+        d.regions.iter_mut().find(|r| r.name == "air").unwrap().patches = vec![
+            patch("west", Some(Role::Inlet)),
+            patch("north", Some(Role::Inlet)),
+            patch("outlet", Some(Role::Outlet)),
+            patch("side1", Some(Role::Side)),
+            // Coupled to the street (their coupled conditions need the mapped patch that makes).
+            PatchDesc {
+                partner: Some(("street".into(), "street_to_air".into())),
+                ..patch("roofs", Some(Role::Coupled))
+            },
+            PatchDesc {
+                partner: Some(("street".into(), "street_to_air".into())),
+                ..patch("walls", Some(Role::Coupled))
+            },
+            patch("odd", None),
+        ];
+        d.regions.iter_mut().find(|r| r.name == "street").unwrap().patches = vec![
+            PatchDesc { partner: Some(("air".into(), "roofs".into())), ..patch("street_to_air", Some(Role::Coupled)) },
+            patch("sides", Some(Role::Side)),
+        ];
+        // The partners make the patches mapped through each region's changeDictionary step.
+        for r in d.regions.iter_mut().filter(|r| r.name == "air" || r.name == "street") {
+            if !r.steps.contains(&umcf_model::workflow::RegionStep::ChangeDictionary) {
+                r.steps.push(umcf_model::workflow::RegionStep::ChangeDictionary);
+            }
+        }
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        let header = |class: &str, object: &str| {
+            format!("FoamFile {{ version 2.0; format ascii; class {class}; object {object}; }}\n")
+        };
+        let t = format!(
+            "{}dimensions [0 0 0 1 0 0 0];\ninternalField uniform 290;\nboundaryField\n{{\n    // the inflow\n    west\n    {{\n        type            uniformFixedValue;\n        uniformValue    tableFile;\n        uniformValueCoeffs {{ file \"$FOAM_CASE/0/air/Tambient\"; }}\n        value           uniform 285;\n    }}\n    roofs\n    {{\n        type            compressible::CFDHAMfluidTemperatureCoupledMixed;\n        value           uniform 300;\n    }} // the roofs\n}}\n",
+            header("volScalarField", "T")
+        );
+        let u = format!(
+            "{}dimensions [0 1 -1 0 0 0 0];\ninternalField uniform (1 0 0);\nboundaryField\n{{\n    west {{ type timeVaryingMappedFixedValue; offset (0 0 0); setAverage off; }}\n}}\n",
+            header("volVectorField", "U")
+        );
+        let ts = format!(
+            "{}dimensions [0 0 0 1 0 0 0];\ninternalField uniform 300;\nboundaryField\n{{\n}}\n",
+            header("volScalarField", "Ts")
+        );
+        let table = "(\n    (0 285)\n    (3600 286)\n)\n";
+        std::fs::create_dir_all(dir.join("0/air")).unwrap();
+        std::fs::create_dir_all(dir.join("0/street")).unwrap();
+        std::fs::write(dir.join("0/air/T"), &t).unwrap();
+        std::fs::write(dir.join("0/air/U"), &u).unwrap();
+        std::fs::write(dir.join("0/air/Tambient"), table).unwrap();
+        std::fs::write(dir.join("0/street/Ts"), &ts).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let said = |s: &mut Session| -> Vec<String> {
+            let check = s.execute("case.check", &Value::Null).unwrap();
+            check.data["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["code"] == "workflow.fields")
+                .map(|d| format!("{}: {}", d["path"].as_str().unwrap_or(""), d["message"].as_str().unwrap_or("")))
+                .collect()
+        };
+        let before = said(&mut s);
+        assert_eq!(before.len(), 3, "{before:?}");
+        assert!(
+            before.iter().any(|m| m == "0/street/Ts: no entry for described patches street_to_air, sides: workflow.dictionaries gives each one where it can (another patch's of the role and kind of patch copied, the role's when the file has none, a constraint type its own; its notes name those whose role's entries can't be copied)"),
+            "{before:?}"
+        );
+        let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
+        let fields = &out.data["fields"];
+        assert_eq!(
+            fields,
+            &json!([
+                { "file": "0/air/T", "patches": ["north", "outlet", "side1", "walls"] },
+                { "file": "0/air/U", "patches": ["outlet", "side1", "roofs", "walls"] },
+                { "file": "0/street/Ts", "patches": ["street_to_air", "sides"] },
+            ]),
+            "{}",
+            out.data
+        );
+        let notes: Vec<&str> = out.data["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        // north: the other inlet's U reads data by its own name (mesoscale); its T the case's
+        // table, copied.
+        assert!(
+            notes.iter().any(|n| n.starts_with(
+                "0/air/U: patch north gets no entry: the other patches of its role have entries that can't be copied to it (data of their own"
+            )),
+            "{notes:?}"
+        );
+        assert!(!notes.iter().any(|n| n.starts_with("0/air/T: patch north")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("0/air/T: patch odd gets no entry: it has no role")), "{notes:?}");
+        assert!(!notes.iter().any(|n| n.contains("Tambient")), "{notes:?}");
+        // What is left: the patches nothing could be given.
+        let after = said(&mut s);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(
+            after.iter().all(|m| m.contains("give it one by hand") && !m.contains("workflow.dictionaries gives")),
+            "{after:?}"
+        );
+        s.execute("case.save", &json!({})).unwrap();
+        let now = std::fs::read_to_string(dir.join("0/air/T")).unwrap();
+        // Kept as it was, the copy after its source, the template last.
+        let north = "    north\n    {\n        type            uniformFixedValue;\n        uniformValue    tableFile;\n        uniformValueCoeffs { file \"$FOAM_CASE/0/air/Tambient\"; }\n        value           uniform 285;\n    }\n";
+        assert!(now.replacen(north, "", 1).starts_with(&t[..t.find("} // the roofs").unwrap()]), "{now}");
+        assert!(now.contains(&format!("        value           uniform 285;\n    }}\n{north}    roofs\n")), "{now}");
+        assert!(
+            now.contains("    } // the roofs\n    walls\n    {\n        type            compressible::CFDHAMfluidTemperatureCoupledMixed;\n        value           uniform 300;\n    }"),
+            "{now}"
+        );
+        assert!(now.contains("outlet") && now.contains("    outlet\n    {\n        type            inletOutlet;\n        inletValue      $internalField;\n        value           $internalField;\n    }"), "{now}");
+        let doc = umcf_foam_dict::Document::parse(&now).unwrap();
+        assert_eq!(doc.root.problems(), Vec::<String>::new());
+        assert_eq!(std::fs::read_to_string(dir.join("0/air/Tambient")).unwrap(), table);
+        let ts_now = std::fs::read_to_string(dir.join("0/street/Ts")).unwrap();
+        assert!(
+            ts_now.contains("qrNbr           qr;")
+                && ts_now.contains("    sides\n    {\n        type            zeroGradient;\n    }"),
+            "{ts_now}"
+        );
+        // Again: nothing to add.
+        let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
+        assert_eq!(out.data["fields"], json!([]), "{}", out.data);
+        // 0.orig there: its fields given entries, the start time's left (the scripts copy it).
+        std::fs::create_dir_all(dir.join("0.orig/air")).unwrap();
+        std::fs::write(dir.join("0.orig/air/T"), &t).unwrap();
+        let before_u = std::fs::read_to_string(dir.join("0/air/U")).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap();
+        assert_eq!(
+            out.data["fields"],
+            json!([{ "file": "0.orig/air/T", "patches": ["north", "outlet", "side1", "walls"] }]),
+            "{}",
+            out.data
+        );
+        let notes: Vec<&str> = out.data["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(notes.contains(&"0.orig/air/T: patch odd gets no entry: it has no role (workflow.patch gives it one): give it one in 0.orig/air/T by hand"), "{notes:?}");
+        s.execute("case.save", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("0/air/U")).unwrap(), before_u);
+        // Entries by pattern may cover them: left as it is, noted.
+        std::fs::write(dir.join("0.orig/air/T"), t.replace("    roofs\n", "    \"(roofs|walls)\"\n")).unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let out = s.execute("workflow.dictionaries", &json!({"region": "air"})).unwrap();
+        assert_eq!(out.data["fields"], json!([]), "{}", out.data);
+        let notes: Vec<&str> = out.data["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(
+            notes.iter().any(|n| n.starts_with(
+                "0.orig/air/T: patches north, outlet, side1, roofs, walls, odd have no entry of their own"
+            )),
+            "{notes:?}"
+        );
+        // Meshed, without 0.orig: an entry of a patch neither described nor in the mesh is named;
+        // one of a group isn't.
+        std::fs::remove_dir_all(dir.join("0.orig")).unwrap();
+        let names = ["west", "north", "outlet", "side1", "roofs", "walls", "odd"];
+        let mut boundary = format!("{}{}\n(\n", header("polyBoundaryMesh", "boundary"), names.len());
+        // No wall in the mesh yet: the entry wall is the group of newground, a ground not meshed.
+        d.regions.iter_mut().find(|r| r.name == "air").unwrap().patches.push(patch("newground", Some(Role::Ground)));
+        std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+        for (i, n) in names.iter().enumerate() {
+            let kind = "patch";
+            boundary.push_str(&format!("    {n} {{ type {kind}; nFaces 1; startFace {i}; }}\n"));
+        }
+        boundary.push_str(")\n");
+        std::fs::create_dir_all(dir.join("constant/air/polyMesh")).unwrap();
+        std::fs::write(dir.join("constant/air/polyMesh/boundary"), boundary).unwrap();
+        let u_now = std::fs::read_to_string(dir.join("0/air/U")).unwrap();
+        let at = u_now.rfind('}').unwrap();
+        std::fs::write(
+            dir.join("0/air/U"),
+            format!("{}    gone {{ type slip; }}\n    wall {{ type slip; }}\n{}", &u_now[..at], &u_now[at..]),
+        )
+        .unwrap();
+        s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+        let now = said(&mut s);
+        let u = now.iter().find(|m| m.starts_with("0/air/U: ")).unwrap_or_else(|| panic!("{now:?}"));
+        assert!(
+            u.ends_with("; an entry for patch gone neither described nor in the mesh (left: OpenFOAM passes it over; workflow.import describes a patch, or take it out by hand)"),
+            "{u}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

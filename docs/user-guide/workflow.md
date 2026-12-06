@@ -137,7 +137,9 @@ types. So far those are each region's `system/<region>/changeDictionaryDict`, fo
 steps run `changeDictionary`, the `createPatchDict`s ([below](#the-createpatchdicts)) and the
 files that make the cell zones, `topoSetDict`s and OpenFOAM-8's `setSet` batches
 ([below](#the-cell-zones)), and the radiation region's `viewFactorsDict`
-([below](#the-view-factors)) (the others of [gaps](../gaps.md) row 4 follow). The `changeDictionaryDict` types the
+([below](#the-view-factors)). It also gives the fields an entry for each described patch that
+has none ([below](#the-fields)). The materials' `buildingMaterials` entries of
+[gaps](../gaps.md) row 4 follow. The `changeDictionaryDict` types the
 patches by their roles and points them at their partners, as the
 [coupling rules](../case-requirements.md#coupling-rules) say:
 
@@ -450,6 +452,104 @@ In OpenFOAM-12 `faceAgglomerate` reads the file its `-dict` names: the scripts u
 give it the region's; a case's own script that gives it another file, or none
 (`system/viewFactorsDict`), coarsens by that one instead.
 
+### The fields
+
+`workflow.dictionaries` also gives each described region's field files an entry for each
+described patch that has none, of its own or of a group it is in (`wall`). The fields are
+edited in place, never written over: a hand edit stays, and every byte the entries don't add
+is kept. It edits:
+
+- the region's fields in `0.orig/<region>/` when that directory is there (the scripts copy it
+  to the start time), else the start time's (`0/<region>/`);
+- the `<region>.bckp/` directory beside them, which some cases' scripts copy in after meshing
+  (the trees' `0/air.bckp/LAD`, the vegetation region's `0/vegetation.bckp/`).
+
+A file without `boundaryField` (a table such as `Tambient` or `T_room.dat`) isn't touched.
+
+Each patch without an entry gets the entry of another patch with the same role in the same file,
+copied on the line after it. The case's own values and choices therefore carry over: a new
+building wall takes the coupled condition, table and initial value the other walls have. When
+the file has no patch of that role, the patch gets its role's entry instead. That entry is the
+one the street canyons and the 3×3 cases give the role, with `$internalField` for its values,
+for the fields below only: a fluid's `U`, `p`, `p_rgh`, `T`, `w`, `k`, `epsilon`, `nut`, `alphat`
+and `gcr`, a solid's `Ts`, `pc` and `ws`. Any other field (`phi`, `qr`, a model's own) gets none
+from its role:
+
+| region | role | field: entry |
+|---|---|---|
+| fluid | `inlet` | `p`: `calculated` (the others: none) |
+| fluid | `side`, `top` | `slip` (`p`: `calculated`) |
+| fluid | `outlet` | `U`: `inletOutlet` with `inletValue uniform (0 0 0)`; `T`, `w`: `inletOutlet`; `p_rgh`, `gcr`: `fixedValue`; `k`, `epsilon`: `zeroGradient`; `p`, `nut`, `alphat`: `calculated` |
+| fluid | `ground`, `coupled` | `U`: `fixedValue uniform (0 0 0)`; `k`: `kqRWallFunction`; `epsilon`: `epsilonWallFunction`; `nut`: `nutkWallFunction`; `alphat`: `compressible::alphatWallFunction` (`Prt 0.85`); `p`: `calculated`; `p_rgh`: `fixedFluxPressure`; `gcr`: `fixedValue`; `T`, `w`: `zeroGradient` on the ground, the CFDHAM coupled conditions on a coupled wall |
+| solid | `side`, `top`, `bottom` | `Ts`, `pc`, `ws`: `zeroGradient` |
+| solid | `interior` | `pc`, `ws`: `zeroGradient` (`Ts`: none) |
+| solid | `coupled` | `Ts`: `compressible::CFDHAMsolidTemperatureCoupledMixed` (`qrNbr qr; qsNbr qs;`); `pc`: `compressible::CFDHAMsolidMoistureCoupledImpermeable`; `ws`: `zeroGradient` |
+
+A patch's type counts too: its mesh's, else its description's `type`, else its role's (a wall's
+role a `wall`, as `createPatch` makes it). An entry is copied only between patches that take the
+same kind of condition (a wall's, a plain patch's), and a role's entry is given only to a wall or
+a plain patch. A constraint type takes its own condition, `{ type symmetryPlane; }` and the like,
+and an `empty` patch none (OpenFOAM gives it one). A patch not meshed yet whose type is a wall's
+is in the group `wall`, so an entry `wall` covers it. A coupled condition (the CFDHAM ones, but `…TransferCoeffInterior`) is
+given, copied or as its role's, only to a mapped patch (`mappedWall`, …) or one with a partner,
+which the workflow's `changeDictionaryDict` makes mapped when the region's steps run
+`changeDictionary`; a wall function (`nutkWallFunction`,
+…) only to a wall. The patch it is copied from is the first of its role, in the description's
+order, whose entry can be copied and fits it by these rules; only when none fits is it noted.
+
+A patch gets no entry, and is named in the notes to be given one by hand (with `bc.set` in the
+start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
+
+- it has no role (`workflow.patch` gives it one);
+- its name isn't a plain word (written quoted, OpenFOAM would read it as a pattern);
+- its type pairs its faces with others' (`cyclic`, `processor`, …);
+- the entry it would get is a coupled condition and it is neither mapped nor has a partner
+  (`workflow.patch` gives it one) in a region whose steps run `changeDictionary`, or a wall function and it isn't a wall;
+- its role's entry takes `$internalField` as its value, and the field's `internalField` isn't
+  uniform (a value per cell, after `mapFields`, `setFields` or a run), which no patch can take;
+  an `internalField` given as a `$macro` counts as what it names at the top of the file, and
+  as not uniform when it names nothing there (the `workflow.fields` check, which doesn't follow
+  it, takes it as not uniform and may name a patch for you that the command still gives one);
+- its role has no entry above for that field and no other patch of its role has one: an inlet's
+  profile, the radiation's `qr` and `qs` (their emissivity and albedo belong to the surface), a
+  solid's room side (`Ts`), and the vegetation region's mapped fields;
+- the other patches of its role have entries of their own data. That is a
+  `timeVaryingMapped…` condition, which reads `constant/boundaryData/<patch>/` (mesoscale model
+  data, for instance) unless its `dataDir` names another directory; or an entry that names the
+  patch itself, such as a file of its own; or one holding data lists of one value per face. A
+  copy would read another patch's data, and a template would replace the forcing the case
+  relies on, so the patch needs its own. An entry that isn't a dictionary (`ground $wallT;`,
+  which may name one elsewhere in the file), one without a `type` of its own (`{ $sideDefaults; }`,
+  `type $wallT;`)
+  or a patch given two entries (which OpenFOAM
+  merges) isn't copied either: the copy might not be what OpenFOAM reads.
+
+A file with an entry by pattern (any quoted key, `"air_to_.*"`), an `#include` or a `$macro` in
+its `boundaryField`, or whose `boundaryField` itself comes from one (an `#include` or a `$macro`
+at the top that brings `internalField` as well counts, in a file whose header names a field
+class), is left as it is for every
+patch without an entry, whether or not the pattern covers it, and they are noted, as an entry of
+its own would override them. On the three
+3×3 cases every described patch already has an entry and nothing is added. Taking each entry away
+in turn, a copy from another patch of its role always has its type. Where a role's entry is used
+instead, three differ from the case's own: the top's fixed temperature, the ground's
+`nutkAtmRoughWallFunction` (which needs the case's `z0`) and the street's fixed bottom
+temperature. Those are the case's choices, which a patch with a sibling of its role copies.
+
+Backups (`T.orig`, `T~`, compressed or not), hidden files, and a compressed file beside a plain one of the same
+name are passed over, as the start time's fields are read. A file that can't be read or edited
+(too large, or too large once given its entries; not a dictionary this reads; the same file as
+one already given its entries, through a linked directory) is noted; the others are still given
+their entries. A file too large to be read is taken for a field, and noted, only when it is
+compressed or names `boundaryField` in its first 64 KiB; another is passed over as a table, so a
+plain field that large whose `boundaryField` comes later isn't noted. A case opened without its
+fields (`case.open` with `fields` false) gets none.
+
+The `workflow.fields` check ([the checks](checks.md)) names the described patches the start
+time's fields have no entry for, and what `workflow.dictionaries` gives each, and, in a meshed
+region, entries of patches neither described nor in the mesh (OpenFOAM passes them over; they
+are named, not taken out).
+
 ## The workflow description
 
 The workflow is also kept in the case itself, as `system/umcfWorkflow`: an OpenFOAM-style
@@ -458,8 +558,8 @@ each patch with its role and partner, the radiation pre-processing and the solve
 first piece of [the common workflow](../common-workflow.md): the scripts are written from it
 (`workflow.scripts`, [above](#writing-the-scripts)), and so are the dictionaries that only carry
 names and types (`workflow.dictionaries`, [above](#writing-the-dictionaries); so far each
-region's `changeDictionaryDict`, the `createPatchDict`s, the files that make the cell zones and
-the radiation region's `viewFactorsDict`).
+region's `changeDictionaryDict`, the `createPatchDict`s, the files that make the cell zones,
+the radiation region's `viewFactorsDict`, and the fields' entries for the described patches).
 
 ```c++
 version     12;
