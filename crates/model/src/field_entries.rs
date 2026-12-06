@@ -170,13 +170,23 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
                     Ok(())
                 }
             };
-            match siblings.iter().find(|(name, c)| c.is_some_and(|c| copyable(c, name))) {
-                Some((name, c)) => match fits(c.and_then(|c| c.kind.as_deref()).unwrap_or("")) {
-                    Ok(()) => Source::Patch((*name).to_string()),
-                    Err(w) => Source::None(w),
-                },
-                None if !siblings.is_empty() => Source::None(Why::OwnData),
-                None => match template(r.kind, field, role) {
+            // The first copyable sibling whose entry fits it; else why the first doesn't.
+            let mut misfit = None;
+            let found = siblings
+                .iter()
+                .filter_map(|(name, c)| c.filter(|c| copyable(c, name)).map(|c| (name, c)))
+                .find(|(_, c)| match fits(c.kind.as_deref().unwrap_or("")) {
+                    Ok(()) => true,
+                    Err(w) => {
+                        misfit.get_or_insert(w);
+                        false
+                    }
+                });
+            match (found, misfit) {
+                (Some((name, _)), _) => Source::Patch((*name).to_string()),
+                (None, Some(w)) => Source::None(w),
+                (None, None) if !siblings.is_empty() => Source::None(Why::OwnData),
+                (None, None) => match template(r.kind, field, role) {
                     Some(t) if plain && file.nonuniform && t.contains("$internalField") => {
                         Source::None(Why::Nonuniform)
                     }
@@ -250,10 +260,12 @@ fn copyable(c: &Copy, name: &str) -> bool {
     }
     // The patch's name as a word of its own (a path's part, a word, between dots), not inside
     // another: `west.side` in `west.side.dat`, not `west` in `westerly`.
-    let n = name.split('.').count();
+    // Each start of a part (the word's, or after a dot) where the name runs to the word's end or
+    // a dot: no allocation, however long the word.
     !c.text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.')).any(|w| {
-        let parts: Vec<&str> = w.split('.').collect();
-        parts.windows(n).any(|x| x.join(".") == name)
+        std::iter::once(0)
+            .chain(w.match_indices('.').map(|(i, _)| i + 1))
+            .any(|i| w[i..].strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
     })
 }
 
@@ -341,7 +353,17 @@ pub fn keys(doc: &umcf_foam_dict::Document) -> Option<File> {
     let nonuniform = internal.is_some()
         && resolved.is_none_or(|v| v.starts_with("nonuniform") || v.contains(umcf_foam_field::PLACEHOLDER));
     let Some(entry) = doc.root.get("boundaryField") else {
-        let from_elsewhere = internal.is_some()
+        // A field's (its internalField here, or a header naming a field class) whose rest may
+        // come from an include or a macro.
+        let field_class = doc
+            .root
+            .get("FoamFile")
+            .and_then(umcf_foam_dict::Entry::dict)
+            .and_then(|h| h.get("class"))
+            .and_then(umcf_foam_dict::Entry::value_text)
+            .map(|c| umcf_foam_dict::unquote(c.trim()).to_string())
+            .is_some_and(|c| c.ends_with("Field") && !c.starts_with("uniformDimensioned"));
+        let from_elsewhere = (internal.is_some() || field_class)
             && doc.root.items.iter().any(|i| matches!(i, Item::Directive { .. } | Item::Macro { .. }));
         return from_elsewhere.then(|| File { keys: Vec::new(), indirect: true, nonuniform });
     };

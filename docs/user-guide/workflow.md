@@ -493,7 +493,8 @@ and an `empty` patch none (OpenFOAM gives it one). A patch not meshed yet whose 
 is in the group `wall`, so an entry `wall` covers it. A coupled condition (the CFDHAM ones, but `…TransferCoeffInterior`) is
 given, copied or as its role's, only to a mapped patch (`mappedWall`, …) or one with a partner,
 which the workflow's `changeDictionaryDict` makes mapped; a wall function (`nutkWallFunction`,
-…) only to a wall.
+…) only to a wall. The patch it is copied from is the first of its role, in the description's
+order, whose entry can be copied and fits it by these rules; only when none fits is it noted.
 
 A patch gets no entry, and is named in the notes to be given one by hand (with `bc.set` in the
 start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
@@ -519,7 +520,9 @@ start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
   and a template would replace the forcing the case relies on, so the patch needs its own.
 
 A file with an entry by pattern (any quoted key, `"air_to_.*"`), an `#include` or a `$macro` in
-its `boundaryField`, or whose `boundaryField` itself comes from one, is left as it is for every
+its `boundaryField`, or whose `boundaryField` itself comes from one (an `#include` or a `$macro`
+at the top that brings `internalField` as well counts, in a file whose header names a field
+class), is left as it is for every
 patch without an entry, whether or not the pattern covers it, and they are noted, as an entry of
 its own would override them. On the three
 3×3 cases every described patch already has an entry and nothing is added. Taking each entry away

@@ -261,6 +261,19 @@ fn a_coupled_condition_needs_a_mapped_patch_and_a_wall_function_a_wall() {
     assert_eq!(m.add, [("ground".to_string(), Source::None(Why::NotWall("nutkWallFunction".into())))]);
     let m = missing("U", &ground, &keys(&field("")).unwrap(), &mesh);
     assert_eq!(m.add, [("ground".to_string(), Source::Role)]);
+    // A sibling whose entry doesn't fit is passed over for a later one that does.
+    let mesh = |p: &str| match p {
+        "street" => Some(Meshed { kind: "mappedWall".into(), groups: vec!["wall".into()] }),
+        _ => Some(Meshed { kind: "wall".into(), groups: vec!["wall".into()] }),
+    };
+    let patches = vec![
+        patch("street", Some(Role::Coupled)),
+        patch("yard", Some(Role::Coupled)),
+        patch("roofs", Some(Role::Coupled)),
+    ];
+    let doc = field(&format!("street {{ type {coupled_t}; value uniform 300; }}\nyard {{ type zeroGradient; }}"));
+    let m = missing("T", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mesh);
+    assert_eq!(m.add, [("roofs".to_string(), Source::Patch("yard".into()))]);
 }
 
 #[test]
@@ -280,6 +293,19 @@ fn an_inlets_p_a_dotted_name_an_include_and_an_aliased_internal_field() {
     let doc = Document::parse("internalField uniform 0;\n#include \"bcs\"\n").unwrap();
     assert!(keys(&doc).unwrap().indirect);
     assert_eq!(keys(&Document::parse("#include \"x\"\ntable 1;\n").unwrap()), None);
+    // Both from an #include, the header naming a field class: left, named.
+    let header = "FoamFile { version 2.0; format ascii; class volScalarField; object T; }\n#include \"all\"\n";
+    assert!(keys(&Document::parse(header).unwrap()).unwrap().indirect);
+    let quoted = header.replace("volScalarField", "\"volScalarField\"");
+    assert!(keys(&Document::parse(&quoted).unwrap()).unwrap().indirect);
+    let g = header.replace("volScalarField", "uniformDimensionedVectorField");
+    assert_eq!(keys(&Document::parse(&g).unwrap()), None);
+    // A name found at each part's start, overlaps too, and never inside a part.
+    let text = |t: &str| Copy { kind: None, text: t.into() };
+    assert!(!copyable(&text("file \"yx.x.x\";"), "x.x"));
+    assert!(!copyable(&text("file x.x;"), "x.x"));
+    assert!(copyable(&text("file yx.x;"), "x.x"));
+    assert!(copyable(&text("file x.xy;"), "x.x"));
     // An aliased internalField: what it names; one not followed, as not uniform.
     let aliased = |internal: &str| {
         let doc = Document::parse(&format!("{internal}internalField $init;\nboundaryField\n{{\n}}\n")).unwrap();

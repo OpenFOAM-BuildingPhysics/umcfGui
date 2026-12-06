@@ -29,7 +29,7 @@ fn compare(dir: &str) -> usize {
                 .find(|m| m.name == p)
                 .map(|m| fe::Meshed { kind: m.kind.clone(), groups: umcf_model::patch_groups(&mesh, p) })
         };
-        for f in cr.fields.iter().filter(|f| f.boundary_field && !f.indirect) {
+        for f in cr.fields.iter().filter(|f| f.boundary_field && !f.indirect && !f.too_big) {
             let Some(bcs) = &f.bcs else { continue };
             // The file as workflow.dictionaries reads it, every entry's text with it (read only).
             let bytes = match fs.read(&f.path, 1 << 30) {
