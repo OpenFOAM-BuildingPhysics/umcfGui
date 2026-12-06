@@ -174,11 +174,25 @@ fn fields(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
         }
         let Some(cr) = case.region(&r.name) else { continue };
         let mesh = cr.patches.clone().unwrap_or_default();
-        let meshed = |p: &str| {
-            mesh.iter()
-                .find(|m| m.name == p)
-                .map(|m| fe::Meshed { kind: m.kind.clone(), groups: umcf_model::patch_groups(&mesh, p) })
-        };
+        // Each meshed patch's type and groups, and every name an entry may have (described,
+        // meshed, a group of either), worked out once for the region's fields.
+        let by_name: std::collections::HashMap<&str, fe::Meshed> = mesh
+            .iter()
+            // A name given twice (a broken boundary): its first, as the other checks take it.
+            .rev()
+            .map(|m| {
+                (m.name.as_str(), fe::Meshed { kind: m.kind.clone(), groups: umcf_model::patch_groups(&mesh, &m.name) })
+            })
+            .collect();
+        let meshed = |p: &str| by_name.get(p).cloned();
+        let mut known: HashSet<String> = r.patches.iter().map(|p| p.name.clone()).collect();
+        for p in &r.patches {
+            known.extend(fe::typed(r, p, &meshed).groups);
+        }
+        for (name, m) in &by_name {
+            known.insert((*name).to_string());
+            known.extend(m.groups.iter().cloned());
+        }
         for f in &cr.fields {
             // A table or another file without boundaryField (not a field), an editor's backup
             // (`T~`) or one too large to edit: workflow.dictionaries passes them over.
@@ -196,22 +210,17 @@ fn fields(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
                     copy: (!b.lists).then(|| fe::Copy { kind: b.kind.clone(), text: String::new() }),
                 })
                 .collect();
-            let file = fe::File { keys, indirect: f.indirect, nonuniform: f.internal_size.is_some() };
+            // An internalField given by a `$macro` isn't followed here: taken as not uniform, as
+            // workflow.dictionaries takes one it can't follow (it may give such a patch one).
+            let nonuniform =
+                f.internal_size.is_some() || f.internal.as_deref().is_some_and(|v| v.trim().starts_with('$'));
+            let file = fe::File { keys, indirect: f.indirect, nonuniform };
             let m = fe::missing(&f.name, r, &file, &meshed);
             let keys = file.keys;
             // Entries of patches neither described nor meshed (nor a group): left, OpenFOAM
             // passes them over. Only told for a meshed region (without the mesh a key may be a
             // group's).
             let stale: Vec<&str> = if cr.patches.is_some() {
-                let mut known: HashSet<String> = r.patches.iter().map(|p| p.name.clone()).collect();
-                // The groups of the described patches, meshed or not yet (a wall's `wall`).
-                for p in &r.patches {
-                    known.extend(fe::typed(r, p, &meshed).groups);
-                }
-                for p in &mesh {
-                    known.insert(p.name.clone());
-                    known.extend(umcf_model::patch_groups(&mesh, &p.name));
-                }
                 keys.iter().filter(|k| !k.pattern && !known.contains(&k.name)).map(|k| k.name.as_str()).collect()
             } else {
                 Vec::new()

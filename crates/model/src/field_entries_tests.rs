@@ -6,6 +6,11 @@ fn patch(name: &str, role: Option<Role>) -> PatchDesc {
     PatchDesc { name: name.into(), role, partner: None, from: Vec::new(), kind: None, view_factors: None }
 }
 
+/// A coupled patch with the partner the workflow maps it to.
+fn coupled(name: &str) -> PatchDesc {
+    PatchDesc { partner: Some(("street".into(), name.into())), ..patch(name, Some(Role::Coupled)) }
+}
+
 fn region(kind: RegionKind, patches: Vec<PatchDesc>) -> RegionDesc {
     RegionDesc {
         name: "air".into(),
@@ -34,8 +39,8 @@ fn plan(kind: RegionKind, name: &str, patches: Vec<PatchDesc>, entries: &str) ->
 fn a_patch_without_an_entry_takes_one_of_its_role_else_its_roles_template() {
     let patches = vec![
         patch("inlet", Some(Role::Inlet)),
-        patch("street", Some(Role::Coupled)),
-        patch("roofs", Some(Role::Coupled)),
+        coupled("street"),
+        coupled("roofs"),
         patch("side1", Some(Role::Side)),
         patch("outlet", Some(Role::Outlet)),
         patch("odd", None),
@@ -110,7 +115,7 @@ fn a_patch_whose_role_reads_data_by_its_name_gets_none() {
 
 #[test]
 fn a_patch_with_a_groups_entry_has_one_and_patterns_or_includes_leave_it() {
-    let patches = vec![patch("street", Some(Role::Coupled)), patch("roofs", Some(Role::Coupled))];
+    let patches = vec![coupled("street"), coupled("roofs")];
     let doc = field("wall { type zeroGradient; }");
     // In the mesh, street a wall, roofs a plain patch: street has the group's entry.
     let mesh = |p: &str| match p {
@@ -230,4 +235,57 @@ fn a_nonuniform_field_or_a_name_that_isnt_plain_gets_none() {
         "west { type \"timeVaryingMappedFixedValue\"; }",
     );
     assert_eq!(m.add, [("north".to_string(), Source::None(Why::OwnData))]);
+}
+
+#[test]
+fn a_coupled_condition_needs_a_mapped_patch_and_a_wall_function_a_wall() {
+    // Meshed as a plain wall, no partner: neither the role's coupled T nor a mappedWall's copy.
+    let mesh = |p: &str| match p {
+        "street" => Some(Meshed { kind: "mappedWall".into(), groups: vec!["wall".into()] }),
+        _ => Some(Meshed { kind: "wall".into(), groups: vec!["wall".into()] }),
+    };
+    let patches = vec![patch("street", Some(Role::Coupled)), patch("roofs", Some(Role::Coupled))];
+    let coupled_t = "compressible::CFDHAMfluidTemperatureCoupledMixed";
+    let doc = field(&format!("street {{ type {coupled_t}; value uniform 300; }}"));
+    let m = missing("T", &region(RegionKind::Fluid, patches.clone()), &keys(&doc).unwrap(), &mesh);
+    assert_eq!(m.add, [("roofs".to_string(), Source::None(Why::NeedsMapped(coupled_t.into())))]);
+    let m = missing("T", &region(RegionKind::Fluid, vec![patches[1].clone()]), &keys(&field("")).unwrap(), &mesh);
+    assert_eq!(m.add, [("roofs".to_string(), Source::None(Why::NeedsMapped(coupled_t.into())))]);
+    // Mapped, or with a partner: given.
+    let m = missing("T", &region(RegionKind::Fluid, vec![coupled("roofs")]), &keys(&field("")).unwrap(), &mesh);
+    assert_eq!(m.add, [("roofs".to_string(), Source::Role)]);
+    // A ground meshed as a plain patch takes no wall function, the rest of its role's yes.
+    let mesh = |_: &str| Some(Meshed { kind: "patch".into(), groups: Vec::new() });
+    let ground = region(RegionKind::Fluid, vec![patch("ground", Some(Role::Ground))]);
+    let m = missing("nut", &ground, &keys(&field("")).unwrap(), &mesh);
+    assert_eq!(m.add, [("ground".to_string(), Source::None(Why::NotWall("nutkWallFunction".into())))]);
+    let m = missing("U", &ground, &keys(&field("")).unwrap(), &mesh);
+    assert_eq!(m.add, [("ground".to_string(), Source::Role)]);
+}
+
+#[test]
+fn an_inlets_p_a_dotted_name_an_include_and_an_aliased_internal_field() {
+    // p is calculated on an inlet too.
+    let m = plan(RegionKind::Fluid, "p", vec![patch("west", Some(Role::Inlet))], "");
+    assert_eq!(m.add, [("west".to_string(), Source::Role)]);
+    // A dotted patch's own file isn't copied; another name that starts like it is.
+    let patches = vec![patch("west.side", Some(Role::Inlet)), patch("north", Some(Role::Inlet))];
+    let own = "west.side { type uniformFixedValue; uniformValueCoeffs { file \"constant/west.side.dat\"; } }";
+    let m = plan(RegionKind::Fluid, "T", patches.clone(), own);
+    assert_eq!(m.add, [("north".to_string(), Source::None(Why::OwnData))]);
+    let other = "west.side { type uniformFixedValue; uniformValueCoeffs { file \"constant/west.sides.dat\"; } }";
+    let m = plan(RegionKind::Fluid, "T", patches, other);
+    assert_eq!(m.add, [("north".to_string(), Source::Patch("west.side".into()))]);
+    // boundaryField from an #include: a field whose patches are left, named.
+    let doc = Document::parse("internalField uniform 0;\n#include \"bcs\"\n").unwrap();
+    assert!(keys(&doc).unwrap().indirect);
+    assert_eq!(keys(&Document::parse("#include \"x\"\ntable 1;\n").unwrap()), None);
+    // An aliased internalField: what it names; one not followed, as not uniform.
+    let aliased = |internal: &str| {
+        let doc = Document::parse(&format!("{internal}internalField $init;\nboundaryField\n{{\n}}\n")).unwrap();
+        keys(&doc).unwrap().nonuniform
+    };
+    assert!(!aliased("init uniform 300;\n"));
+    assert!(aliased("init nonuniform List<scalar> 2(1 2);\n"));
+    assert!(aliased(""));
 }

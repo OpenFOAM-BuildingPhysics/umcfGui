@@ -88,6 +88,11 @@ pub enum Why {
     /// Its name isn't a plain word: it would have to be written quoted, which OpenFOAM reads as a
     /// pattern.
     NotPlain,
+    /// The entry it would get (of this type) is a coupled condition, which needs a mapped patch,
+    /// and the patch isn't one nor has a partner the workflow maps it to.
+    NeedsMapped(String),
+    /// The entry it would get (of this type) is a wall function's, and the patch isn't a wall.
+    NotWall(String),
 }
 
 /// A field file's patches without an entry.
@@ -154,14 +159,31 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
                 .filter_map(|(j, k)| r.patches.get(*j).map(|q| (q.name.as_str(), k.copy.as_ref())))
                 .collect();
             let plain = matches!(class, "wall" | "patch");
+            // A coupled condition only on a patch that is mapped, or that its partner makes so; a
+            // wall function only on a wall.
+            let fits = |t: &str| {
+                if needs_mapped(t) && !(is_mapped(kind) || p.partner.is_some()) {
+                    Err(Why::NeedsMapped(t.to_string()))
+                } else if t.contains("WallFunction") && class != "wall" {
+                    Err(Why::NotWall(t.to_string()))
+                } else {
+                    Ok(())
+                }
+            };
             match siblings.iter().find(|(name, c)| c.is_some_and(|c| copyable(c, name))) {
-                Some((name, _)) => Source::Patch((*name).to_string()),
+                Some((name, c)) => match fits(c.and_then(|c| c.kind.as_deref()).unwrap_or("")) {
+                    Ok(()) => Source::Patch((*name).to_string()),
+                    Err(w) => Source::None(w),
+                },
                 None if !siblings.is_empty() => Source::None(Why::OwnData),
                 None => match template(r.kind, field, role) {
                     Some(t) if plain && file.nonuniform && t.contains("$internalField") => {
                         Source::None(Why::Nonuniform)
                     }
-                    Some(_) if plain => Source::Role,
+                    Some(t) if plain => match fits(template_type(t)) {
+                        Ok(()) => Source::Role,
+                        Err(w) => Source::None(w),
+                    },
                     _ => Source::None(Why::NoTemplate),
                 },
             }
@@ -194,6 +216,31 @@ pub fn typed(r: &RegionDesc, p: &crate::description::PatchDesc, mesh: &dyn Fn(&s
     Meshed { kind, groups }
 }
 
+/// Whether a condition of type `t` needs a mapped patch: urbanMicroclimateFoam's coupled
+/// conditions (all `CFDHAM…` but `…TransferCoeffInterior`), as the `bc.patch-type` check has it.
+fn needs_mapped(t: &str) -> bool {
+    t.starts_with("compressible::CFDHAM") && !t.ends_with("TransferCoeffInterior")
+}
+
+/// Whether a patch type maps its faces to another region's as the coupled conditions need: the
+/// `bc.patch-type` check's list for either version (not `mappedInternal`).
+fn is_mapped(kind: &str) -> bool {
+    [
+        "mapped",
+        "mappedPatch",
+        "mappedWall",
+        "mappedExtrudedWall",
+        "nonConformalMappedWall",
+        "mappedWallVariableThickness",
+    ]
+    .contains(&kind)
+}
+
+/// The `type` of a [`template`].
+fn template_type(t: &str) -> &str {
+    t.split("type ").nth(1).and_then(|x| x.split(';').next()).unwrap_or("")
+}
+
 /// Whether patch `name`'s entry is right for another patch too: not one that reads data by the
 /// patch's name (`timeVaryingMapped…`: `constant/boundaryData/<patch>` unless `dataDir` says
 /// otherwise) or names the patch in its text (a file of its own).
@@ -201,10 +248,13 @@ fn copyable(c: &Copy, name: &str) -> bool {
     if c.kind.as_deref().is_some_and(|k| k.starts_with("timeVaryingMapped")) {
         return false;
     }
-    // The patch's name as a word of its own (a path's part, a word), not inside another.
-    !c.text
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.'))
-        .any(|w| w == name || w.split('.').any(|x| x == name))
+    // The patch's name as a word of its own (a path's part, a word, between dots), not inside
+    // another: `west.side` in `west.side.dat`, not `west` in `westerly`.
+    let n = name.split('.').count();
+    !c.text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.')).any(|w| {
+        let parts: Vec<&str> = w.split('.').collect();
+        parts.windows(n).any(|x| x.join(".") == name)
+    })
 }
 
 /// The entry a patch of `role` gets in `field` of a region of `kind` when the file has no patch
@@ -221,7 +271,9 @@ pub fn template(kind: RegionKind, field: &str, role: Role) -> Option<&'static st
                 return None;
             }
             // p is computed from p_rgh: calculated on every patch.
-            if field == "p" && matches!(role, Role::Side | Role::Top | Role::Outlet | Role::Ground | Role::Coupled) {
+            if field == "p"
+                && matches!(role, Role::Inlet | Role::Side | Role::Top | Role::Outlet | Role::Ground | Role::Coupled)
+            {
                 return Some("{ type calculated; value $internalField; }");
             }
             match role {
@@ -274,15 +326,25 @@ pub fn template(kind: RegionKind, field: &str, role: Role) -> Option<&'static st
 }
 
 /// A field file as [`missing`] reads it; `None` for a file without `boundaryField` (not a field:
-/// a table). A `boundaryField` that isn't a dictionary of its own takes its entries from
-/// elsewhere.
+/// a table). A `boundaryField` that isn't a dictionary of its own, or that a file with an
+/// `internalField` takes from an `#include` or `$macro`, takes its entries from elsewhere.
 pub fn keys(doc: &umcf_foam_dict::Document) -> Option<File> {
     use umcf_foam_dict::Item;
-    let entry = doc.root.get("boundaryField")?;
-    let nonuniform = doc.root.get("internalField").and_then(umcf_foam_dict::Entry::value_text).is_some_and(|v| {
-        let v = v.trim();
-        v.starts_with("nonuniform") || v.contains(umcf_foam_field::PLACEHOLDER)
-    });
+    let text = |e: &str| doc.root.get(e).and_then(umcf_foam_dict::Entry::value_text).map(|v| v.trim().to_string());
+    let internal = text("internalField");
+    // A `$macro` is taken as what it names at the top level; one this can't follow, as not
+    // uniform (the safe side: `$internalField` is then given to no patch).
+    let resolved = match internal.as_deref().and_then(|v| v.strip_prefix('$')) {
+        Some(name) => text(name.trim_start_matches('{').trim_end_matches('}')).filter(|v| !v.starts_with('$')),
+        None => internal.clone(),
+    };
+    let nonuniform = internal.is_some()
+        && resolved.is_none_or(|v| v.starts_with("nonuniform") || v.contains(umcf_foam_field::PLACEHOLDER));
+    let Some(entry) = doc.root.get("boundaryField") else {
+        let from_elsewhere = internal.is_some()
+            && doc.root.items.iter().any(|i| matches!(i, Item::Directive { .. } | Item::Macro { .. }));
+        return from_elsewhere.then(|| File { keys: Vec::new(), indirect: true, nonuniform });
+    };
     let Some(bf) = entry.dict() else { return Some(File { keys: Vec::new(), indirect: true, nonuniform }) };
     let indirect = bf.items.iter().any(|i| matches!(i, Item::Directive { .. } | Item::Macro { .. }));
     let keys = bf
@@ -316,6 +378,10 @@ pub fn why(w: &Why) -> String {
         }
         Why::Paired(kind) => format!("its type {kind} pairs its faces with others': it takes a condition of its own"),
         Why::NotPlain => "its name isn't a plain word (written quoted, OpenFOAM would read it as a pattern)".to_string(),
+        Why::NeedsMapped(t) => format!(
+            "its entry would be {t}, which needs a mapped patch, and it isn't one nor has a partner (workflow.patch gives it one)"
+        ),
+        Why::NotWall(t) => format!("its entry would be {t}, a wall function, and it isn't a wall"),
     }
 }
 

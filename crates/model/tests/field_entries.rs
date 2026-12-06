@@ -8,11 +8,13 @@
 //! a case may choose otherwise, as the 3×3 cases' top does with a fixed temperature where the
 //! template slips. A case that doesn't open fails it, and so does a run that compares no entry.
 
+use umcf_core::CaseFs;
 use umcf_model::description::Description;
 use umcf_model::field_entries::{self as fe, Source};
 
 fn compare(dir: &str) -> usize {
-    let case = match umcf_model::Case::open_with(&umcf_core::DirFs::new(dir), umcf_model::OpenOptions::default()) {
+    let fs = umcf_core::DirFs::new(dir);
+    let case = match umcf_model::Case::open_with(&fs, umcf_model::OpenOptions::default()) {
         Ok(c) => c,
         Err(e) => panic!("{dir}: doesn't open: {e}"),
     };
@@ -29,17 +31,24 @@ fn compare(dir: &str) -> usize {
         };
         for f in cr.fields.iter().filter(|f| f.boundary_field && !f.indirect) {
             let Some(bcs) = &f.bcs else { continue };
-            let keys: Vec<fe::Key> = bcs
-                .iter()
-                .map(|b| fe::Key {
-                    name: b.patch.clone(),
-                    pattern: b.pattern,
-                    copy: (!b.lists).then(|| fe::Copy { kind: b.kind.clone(), text: String::new() }),
-                })
-                .collect();
+            // The file as workflow.dictionaries reads it, every entry's text with it (read only).
+            let bytes = match fs.read(&f.path, 1 << 30) {
+                Ok(Some(b)) => b,
+                other => panic!("{dir}: {}: doesn't read: {other:?}", f.path),
+            };
+            let mut file = None;
+            let limits = umcf_foam_field::Limits { max_bytes: 1 << 30, ..Default::default() };
+            // One the command can't edit it only notes: passed over here too.
+            if let Err(e) = umcf_foam_field::rewrite(&bytes, &limits, |doc| {
+                file = fe::keys(doc);
+                Ok(())
+            }) {
+                eprintln!("{dir}: {}: not compared, it can't be edited ({e})", f.path);
+                continue;
+            }
+            let Some(file) = file else { continue };
+            let (keys, nonuniform) = (file.keys.clone(), file.nonuniform);
             // Complete as it is: nothing to add.
-            let nonuniform = f.internal_size.is_some();
-            let file = fe::File { keys: keys.clone(), indirect: false, nonuniform };
             let m = fe::missing(&f.name, r, &file, &meshed);
             let lacking: Vec<&(String, Source)> =
                 m.add.iter().filter(|(p, _)| mesh.iter().any(|q| q.name == *p)).collect();

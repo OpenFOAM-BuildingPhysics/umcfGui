@@ -1661,11 +1661,25 @@ impl Case {
         if start.as_deref() == Some(dir) {
             self.fields_read()?;
         }
+        // Opened without its fields (field_bytes 0): none are edited either.
+        if self.options.field_bytes == 0 {
+            return Err(Error::Bc("the case was opened without its fields (open it with them)".to_string()));
+        }
         let mesh: Option<Vec<Patch>> = self.region(&r.name).and_then(|c| c.patches.clone());
-        let meshed = |p: &str| -> Option<Meshed> {
-            let m = mesh.as_ref()?.iter().find(|m| m.name == p)?;
-            Some(Meshed { kind: m.kind.clone(), groups: patch_groups(mesh.as_deref().unwrap_or(&[]), p) })
-        };
+        // Each meshed patch's type and groups, worked out once.
+        let by_name: std::collections::HashMap<String, Meshed> = mesh
+            .iter()
+            .flatten()
+            // A name given twice (a broken boundary): its first, as the checks take it.
+            .rev()
+            .map(|m| {
+                (
+                    m.name.clone(),
+                    Meshed { kind: m.kind.clone(), groups: patch_groups(mesh.as_deref().unwrap_or(&[]), &m.name) },
+                )
+            })
+            .collect();
+        let meshed = |p: &str| -> Option<Meshed> { by_name.get(p).cloned() };
         let mut report = FillReport::default();
         let names = fs.list(dir).map_err(|e| Error::Bc(format!("{dir} can't be listed ({e})")))?;
         let cap = self.edit_cap();
@@ -1687,6 +1701,19 @@ impl Case {
         for name in names {
             let path = format!("{dir}/{name}");
             if !fs.is_file(&path) && !self.raw.contains_key(&path) {
+                continue;
+            }
+            // The same file as one already given its entries under another path (a linked
+            // <region>.bckp): editing it again would start from what it held before.
+            let same = fs.identity(&path).and_then(|id| {
+                self.raw
+                    .keys()
+                    .filter(|k| **k != path && k.ends_with(&format!("/{name}")))
+                    .find(|k| fs.identity(k).as_ref() == Some(&id))
+                    .cloned()
+            });
+            if let Some(other) = same {
+                report.unread.push((path, format!("it is the same file as {other}, edited there already")));
                 continue;
             }
             // A field says so near its start; a large file that doesn't is a table.
@@ -1715,6 +1742,31 @@ impl Case {
             let out = umcf_foam_field::rewrite(&bytes, &limits, |doc| {
                 let Some(file) = field_entries::keys(doc) else { return Ok(()) };
                 let m = field_entries::missing(&field, r, &file, &meshed);
+                // What the entries add, before any is: within the cap the result is read back with.
+                let grows: u64 = m
+                    .add
+                    .iter()
+                    .map(|(p, source)| {
+                        let body = match source {
+                            Source::Patch(q) => file
+                                .keys
+                                .iter()
+                                .rfind(|k| !k.pattern && k.name == *q)
+                                .and_then(|k| k.copy.as_ref())
+                                .map_or(0, |c| c.text.len()),
+                            // The longest template is shorter.
+                            Source::Role => 160,
+                            Source::Constraint(kind) => kind.len(),
+                            Source::None(_) => return 0,
+                        };
+                        (body + p.len() + 16) as u64
+                    })
+                    .sum();
+                if (bytes.len() as u64).saturating_add(grows) > cap {
+                    return Err(umcf_foam_field::Error::Unsupported(
+                        "it would be too large to be read here once given its entries".to_string(),
+                    ));
+                }
                 let mut copies: Vec<(String, String)> = Vec::new();
                 for (p, source) in &m.add {
                     let set = |doc: &mut Document, body: &str| {

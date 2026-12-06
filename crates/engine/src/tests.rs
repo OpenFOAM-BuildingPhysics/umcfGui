@@ -6349,12 +6349,21 @@ fn the_fields_get_an_entry_for_each_described_patch_by_its_role() {
             patch("north", Some(Role::Inlet)),
             patch("outlet", Some(Role::Outlet)),
             patch("side1", Some(Role::Side)),
-            patch("roofs", Some(Role::Coupled)),
-            patch("walls", Some(Role::Coupled)),
+            // Coupled to the street (their coupled conditions need the mapped patch that makes).
+            PatchDesc {
+                partner: Some(("street".into(), "street_to_air".into())),
+                ..patch("roofs", Some(Role::Coupled))
+            },
+            PatchDesc {
+                partner: Some(("street".into(), "street_to_air".into())),
+                ..patch("walls", Some(Role::Coupled))
+            },
             patch("odd", None),
         ];
-        d.regions.iter_mut().find(|r| r.name == "street").unwrap().patches =
-            vec![patch("street_to_air", Some(Role::Coupled)), patch("sides", Some(Role::Side))];
+        d.regions.iter_mut().find(|r| r.name == "street").unwrap().patches = vec![
+            PatchDesc { partner: Some(("air".into(), "roofs".into())), ..patch("street_to_air", Some(Role::Coupled)) },
+            patch("sides", Some(Role::Side)),
+        ];
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
         let header = |class: &str, object: &str| {
             format!("FoamFile {{ version 2.0; format ascii; class {class}; object {object}; }}\n")
