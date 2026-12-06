@@ -6364,6 +6364,12 @@ fn the_fields_get_an_entry_for_each_described_patch_by_its_role() {
             PatchDesc { partner: Some(("air".into(), "roofs".into())), ..patch("street_to_air", Some(Role::Coupled)) },
             patch("sides", Some(Role::Side)),
         ];
+        // The partners make the patches mapped through each region's changeDictionary step.
+        for r in d.regions.iter_mut().filter(|r| r.name == "air" || r.name == "street") {
+            if !r.steps.contains(&umcf_model::workflow::RegionStep::ChangeDictionary) {
+                r.steps.push(umcf_model::workflow::RegionStep::ChangeDictionary);
+            }
+        }
         std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
         let header = |class: &str, object: &str| {
             format!("FoamFile {{ version 2.0; format ascii; class {class}; object {object}; }}\n")

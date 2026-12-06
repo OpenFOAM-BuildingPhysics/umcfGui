@@ -116,8 +116,13 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
     let own: HashSet<&str> = keys.iter().filter(|k| !k.pattern).map(|k| k.name.as_str()).collect();
     // The last entry of each name (the one OpenFOAM reads).
     let mut last: HashMap<&str, &Key> = HashMap::new();
+    // Names given more than once: OpenFOAM merges their entries, which a copy of the last alone
+    // would miss (its `type` may be in an earlier one).
+    let mut twice: HashSet<&str> = HashSet::new();
     for k in keys.iter().filter(|k| !k.pattern) {
-        last.insert(k.name.as_str(), k);
+        if last.insert(k.name.as_str(), k).is_some() {
+            twice.insert(k.name.as_str());
+        }
     }
     let elsewhere = file.indirect || keys.iter().any(|k| k.pattern);
     // Each patch's type and groups.
@@ -156,13 +161,18 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
                 .filter(|(x, _)| *x == role)
                 .flat_map(|(_, v)| v)
                 .filter(|(j, _)| *j != i && typed.get(*j).is_some_and(|t| crate::condition_kind(&t.kind) == class))
-                .filter_map(|(j, k)| r.patches.get(*j).map(|q| (q.name.as_str(), k.copy.as_ref())))
+                .filter_map(|(j, k)| {
+                    r.patches
+                        .get(*j)
+                        .map(|q| (q.name.as_str(), k.copy.as_ref().filter(|_| !twice.contains(q.name.as_str()))))
+                })
                 .collect();
             let plain = matches!(class, "wall" | "patch");
-            // A coupled condition only on a patch that is mapped, or that its partner makes so; a
-            // wall function only on a wall.
+            // A coupled condition only on a patch that is mapped, or that its partner makes so
+            // (when the region's steps run changeDictionary); a wall function only on a wall.
+            let mapped = is_mapped(kind) || (p.partner.is_some() && crate::coupling::runs(r));
             let fits = |t: &str| {
-                if needs_mapped(t) && !(is_mapped(kind) || p.partner.is_some()) {
+                if needs_mapped(t) && !mapped {
                     Err(Why::NeedsMapped(t.to_string()))
                 } else if t.contains("WallFunction") && class != "wall" {
                     Err(Why::NotWall(t.to_string()))
@@ -262,7 +272,7 @@ fn copyable(c: &Copy, name: &str) -> bool {
     // another: `west.side` in `west.side.dat`, not `west` in `westerly`.
     // Each start of a part (the word's, or after a dot) where the name runs to the word's end or
     // a dot: no allocation, however long the word.
-    !c.text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.')).any(|w| {
+    !c.text.split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))).any(|w| {
         std::iter::once(0)
             .chain(w.match_indices('.').map(|(i, _)| i + 1))
             .any(|i| w[i..].strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
@@ -375,12 +385,15 @@ pub fn keys(doc: &umcf_foam_dict::Document) -> Option<File> {
         .map(|e| Key {
             name: e.key().to_string(),
             pattern: e.key.text.starts_with('"'),
-            copy: e.dict().filter(|b| !b.to_string().contains(umcf_foam_field::PLACEHOLDER)).map(|b| Copy {
-                kind: b
+            // A dictionary of its own `type` (not one from a macro, `type $wallT;` either, which no
+            // rule here could judge) and without data lists.
+            copy: e.dict().filter(|b| !b.to_string().contains(umcf_foam_field::PLACEHOLDER)).and_then(|b| {
+                let kind = b
                     .get("type")
                     .and_then(umcf_foam_dict::Entry::value_text)
-                    .map(|t| umcf_foam_dict::unquote(t.trim()).to_string()),
-                text: b.to_string(),
+                    .map(|t| umcf_foam_dict::unquote(t.trim()).to_string())
+                    .filter(|t| !t.starts_with('$'))?;
+                Some(Copy { kind: Some(kind), text: b.to_string() })
             }),
         })
         .collect();
@@ -394,14 +407,14 @@ pub fn why(w: &Why) -> String {
         Why::NoTemplate => {
             "its role has no entry umcfGui can give it in this field, and no other patch of its role has one".to_string()
         }
-        Why::OwnData => "the other patches of its role have entries that can't be copied to it (data of their own: timeVaryingMappedFixedValue reads constant/boundaryData/<patch>, a file named after the patch, data lists; or an entry that isn't a dictionary): it needs its own".to_string(),
+        Why::OwnData => "the other patches of its role have entries that can't be copied to it (data of their own: timeVaryingMappedFixedValue reads constant/boundaryData/<patch>, a file named after the patch, data lists; an entry given more than once, which OpenFOAM merges; or an entry that isn't a dictionary or has no type of its own): it needs its own".to_string(),
         Why::Nonuniform => {
             "its role's entry takes the field's internalField as its value, which isn't uniform here".to_string()
         }
         Why::Paired(kind) => format!("its type {kind} pairs its faces with others': it takes a condition of its own"),
         Why::NotPlain => "its name isn't a plain word (written quoted, OpenFOAM would read it as a pattern)".to_string(),
         Why::NeedsMapped(t) => format!(
-            "its entry would be {t}, which needs a mapped patch, and it isn't one nor has a partner (workflow.patch gives it one)"
+            "its entry would be {t}, which needs a mapped patch, and it isn't one nor has a partner that makes it one (workflow.patch gives it one; the region's steps must run changeDictionary)"
         ),
         Why::NotWall(t) => format!("its entry would be {t}, a wall function, and it isn't a wall"),
     }

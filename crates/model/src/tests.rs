@@ -1700,3 +1700,33 @@ fn a_put_file_whose_case_name_is_a_link_is_saved_through_the_real_file() {
     assert!(std::fs::symlink_metadata(root.join("system/air/setset.batch")).unwrap().file_type().is_symlink());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_growth_estimate_bounds_a_deep_indent_and_a_long_comment_before_a_brace() {
+    use field_entries::Source;
+    let longest =
+        "{ type compressible::CFDHAMsolidTemperatureCoupledMixed; qrNbr qr; qsNbr qs; value $internalField; }";
+    // An empty boundaryField indented deep: the new entries take its indent and a step more.
+    let src = format!("internalField uniform 0;\n{}boundaryField\n{{\n}}\n", " ".repeat(1000));
+    let mut d = umcf_foam_dict::Document::parse(&src).unwrap();
+    let add: Vec<(String, Source)> = ["west", "east", "north"].iter().map(|p| (p.to_string(), Source::Role)).collect();
+    let bound = entries_growth(&d, &add);
+    let before = d.to_string().len();
+    for (p, _) in &add {
+        d.set(&["boundaryField", p], longest).unwrap();
+    }
+    assert!((d.to_string().len() - before) as u64 <= bound, "{} > {bound}", d.to_string().len() - before);
+    // A copy keeps the comment before its brace.
+    let src = format!(
+        "internalField uniform 0;\nboundaryField\n{{\n    west /*{}*/ {{ type zeroGradient; }}\n}}\n",
+        "x".repeat(1000)
+    );
+    let mut d = umcf_foam_dict::Document::parse(&src).unwrap();
+    let add =
+        vec![("east".to_string(), Source::Patch("west".into())), ("north".to_string(), Source::Patch("west".into()))];
+    let bound = entries_growth(&d, &add);
+    let before = d.to_string().len();
+    copy_entry(&mut d, "west", &["west"], "east").unwrap();
+    copy_entry(&mut d, "west", &["west", "east"], "north").unwrap();
+    assert!((d.to_string().len() - before) as u64 <= bound, "{} > {bound}", d.to_string().len() - before);
+}

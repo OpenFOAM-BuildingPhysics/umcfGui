@@ -206,8 +206,10 @@ fn fields(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
                     name: b.patch.clone(),
                     pattern: b.pattern,
                     // What the entry holds isn't kept here: only its type and data lists tell
-                    // whether workflow.dictionaries may copy it (its notes name the others).
-                    copy: (!b.lists).then(|| fe::Copy { kind: b.kind.clone(), text: String::new() }),
+                    // whether workflow.dictionaries may copy it (its notes name the others). One
+                    // without a type (not a dictionary, or one from a macro) is taken as not.
+                    copy: (!b.lists && b.kind.as_deref().is_some_and(|k| !k.starts_with('$')))
+                        .then(|| fe::Copy { kind: b.kind.clone(), text: String::new() }),
                 })
                 .collect();
             // An internalField given by a `$macro` isn't followed here: taken as not uniform, as

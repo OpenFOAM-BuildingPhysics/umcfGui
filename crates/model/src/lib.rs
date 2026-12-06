@@ -567,6 +567,39 @@ fn in_group(p: &Patch, g: &str) -> bool {
         || (is_constraint_type(&p.kind) && p.kind == g)
 }
 
+/// At most what giving `boundaryField` the entries `add` (as [`Case::fill_fields`] does) adds to
+/// `doc`'s text: each copy its whole source entry, each template its longest, and each line of
+/// one (at most 8) the widest indent it may take from those it's laid out like, a step more.
+fn entries_growth(doc: &umcf_foam_dict::Document, add: &[(String, field_entries::Source)]) -> u64 {
+    use field_entries::Source;
+    let last_line = |lead: &str| lead.rsplit('\n').next().unwrap_or("").len();
+    let bf_entry = doc.root.get("boundaryField");
+    let bf_dict = bf_entry.and_then(umcf_foam_dict::Entry::dict);
+    // Without an entry to be laid out like, a step more than boundaryField's own, which each
+    // later one then takes.
+    let pad = bf_entry
+        .map_or(0, |e| last_line(&e.key.lead) + 4)
+        .max(bf_dict.map_or(0, |bf| bf.items.iter().map(|i| last_line(&i.key_tok().lead)).max().unwrap_or(0)));
+    // A copy is the whole source entry (the comments before its braces too).
+    let source_len = |q: &str| {
+        bf_dict
+            .and_then(|bf| bf.items.iter().rfind(|i| matches!(i, umcf_foam_dict::Item::Entry(e) if e.key.text == q)))
+            .map_or(0, |i| i.to_string().len())
+    };
+    add.iter()
+        .map(|(p, source)| {
+            let body = match source {
+                Source::Patch(q) => source_len(q),
+                // The longest template is shorter.
+                Source::Role => 160,
+                Source::Constraint(kind) => kind.len(),
+                Source::None(_) => return 0,
+            };
+            (body as u64).saturating_add(p.len() as u64 + 16).saturating_add(8 * (pad as u64 + 8))
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 /// Copies the `boundaryField` entry `source` (its last) as `name`, on a line of its own after
 /// the last of `after` (the source and the copies of it made before), indented like the source.
 fn copy_entry(
@@ -1743,25 +1776,7 @@ impl Case {
                 let Some(file) = field_entries::keys(doc) else { return Ok(()) };
                 let m = field_entries::missing(&field, r, &file, &meshed);
                 // What the entries add, before any is: within the cap the result is read back with.
-                let grows: u64 = m
-                    .add
-                    .iter()
-                    .map(|(p, source)| {
-                        let body = match source {
-                            Source::Patch(q) => file
-                                .keys
-                                .iter()
-                                .rfind(|k| !k.pattern && k.name == *q)
-                                .and_then(|k| k.copy.as_ref())
-                                .map_or(0, |c| c.text.len()),
-                            // The longest template is shorter.
-                            Source::Role => 160,
-                            Source::Constraint(kind) => kind.len(),
-                            Source::None(_) => return 0,
-                        };
-                        (body + p.len() + 16) as u64
-                    })
-                    .sum();
+                let grows = entries_growth(doc, &m.add);
                 if (bytes.len() as u64).saturating_add(grows) > cap {
                     return Err(umcf_foam_field::Error::Unsupported(
                         "it would be too large to be read here once given its entries".to_string(),

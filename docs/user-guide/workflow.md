@@ -492,7 +492,8 @@ a plain patch. A constraint type takes its own condition, `{ type symmetryPlane;
 and an `empty` patch none (OpenFOAM gives it one). A patch not meshed yet whose type is a wall's
 is in the group `wall`, so an entry `wall` covers it. A coupled condition (the CFDHAM ones, but `…TransferCoeffInterior`) is
 given, copied or as its role's, only to a mapped patch (`mappedWall`, …) or one with a partner,
-which the workflow's `changeDictionaryDict` makes mapped; a wall function (`nutkWallFunction`,
+which the workflow's `changeDictionaryDict` makes mapped when the region's steps run
+`changeDictionary`; a wall function (`nutkWallFunction`,
 …) only to a wall. The patch it is copied from is the first of its role, in the description's
 order, whose entry can be copied and fits it by these rules; only when none fits is it noted.
 
@@ -503,7 +504,7 @@ start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
 - its name isn't a plain word (written quoted, OpenFOAM would read it as a pattern);
 - its type pairs its faces with others' (`cyclic`, `processor`, …);
 - the entry it would get is a coupled condition and it is neither mapped nor has a partner
-  (`workflow.patch` gives it one), or a wall function and it isn't a wall;
+  (`workflow.patch` gives it one) in a region whose steps run `changeDictionary`, or a wall function and it isn't a wall;
 - its role's entry takes `$internalField` as its value, and the field's `internalField` isn't
   uniform (a value per cell, after `mapFields`, `setFields` or a run), which no patch can take;
   an `internalField` given as a `$macro` counts as what it names at the top of the file, and
@@ -515,9 +516,13 @@ start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
 - the other patches of its role have entries of their own data. That is a
   `timeVaryingMapped…` condition, which reads `constant/boundaryData/<patch>/` (mesoscale model
   data, for instance) unless its `dataDir` names another directory; or an entry that names the
-  patch itself, such as a file of its own; or one holding data lists of one value per face; or
-  an entry that isn't a dictionary (`ground $wallT;`). A copy would read another patch's data,
-  and a template would replace the forcing the case relies on, so the patch needs its own.
+  patch itself, such as a file of its own; or one holding data lists of one value per face. A
+  copy would read another patch's data, and a template would replace the forcing the case
+  relies on, so the patch needs its own. An entry that isn't a dictionary (`ground $wallT;`,
+  which may name one elsewhere in the file), one without a `type` of its own (`{ $sideDefaults; }`,
+  `type $wallT;`)
+  or a patch given two entries (which OpenFOAM
+  merges) isn't copied either: the copy might not be what OpenFOAM reads.
 
 A file with an entry by pattern (any quoted key, `"air_to_.*"`), an `#include` or a `$macro` in
 its `boundaryField`, or whose `boundaryField` itself comes from one (an `#include` or a `$macro`

@@ -16,7 +16,7 @@ fn region(kind: RegionKind, patches: Vec<PatchDesc>) -> RegionDesc {
         name: "air".into(),
         kind,
         mesh: None,
-        steps: Vec::new(),
+        steps: vec![crate::workflow::RegionStep::ChangeDictionary],
         patches,
         materials: Vec::new(),
         blocks: None,
@@ -261,6 +261,11 @@ fn a_coupled_condition_needs_a_mapped_patch_and_a_wall_function_a_wall() {
     assert_eq!(m.add, [("ground".to_string(), Source::None(Why::NotWall("nutkWallFunction".into())))]);
     let m = missing("U", &ground, &keys(&field("")).unwrap(), &mesh);
     assert_eq!(m.add, [("ground".to_string(), Source::Role)]);
+    // A partner makes it mapped only where the region's steps run changeDictionary.
+    let mut unmapped = region(RegionKind::Fluid, vec![coupled("roofs")]);
+    unmapped.steps.clear();
+    let m = missing("T", &unmapped, &keys(&field("")).unwrap(), &mesh);
+    assert_eq!(m.add, [("roofs".to_string(), Source::None(Why::NeedsMapped(coupled_t.into())))]);
     // A sibling whose entry doesn't fit is passed over for a later one that does.
     let mesh = |p: &str| match p {
         "street" => Some(Meshed { kind: "mappedWall".into(), groups: vec!["wall".into()] }),
@@ -306,6 +311,18 @@ fn an_inlets_p_a_dotted_name_an_include_and_an_aliased_internal_field() {
     assert!(!copyable(&text("file x.x;"), "x.x"));
     assert!(copyable(&text("file yx.x;"), "x.x"));
     assert!(copyable(&text("file x.xy;"), "x.x"));
+    assert!(!copyable(&text("file \"a:b.dat\";"), "a:b"));
+    // A sibling given two entries (merged by OpenFOAM) isn't copied.
+    let patches = vec![patch("west", Some(Role::Side)), patch("east", Some(Role::Side))];
+    let m = plan(RegionKind::Fluid, "T", patches, "west { type zeroGradient; }\nwest { value uniform 1; }");
+    assert_eq!(m.add, [("east".to_string(), Source::None(Why::OwnData))]);
+    // Nor one whose type isn't its own (from a macro).
+    let patches = vec![patch("west", Some(Role::Side)), patch("east", Some(Role::Side))];
+    let m = plan(RegionKind::Fluid, "T", patches, "west { $sideDefaults; }");
+    assert_eq!(m.add, [("east".to_string(), Source::None(Why::OwnData))]);
+    let patches = vec![patch("west", Some(Role::Side)), patch("east", Some(Role::Side))];
+    let m = plan(RegionKind::Fluid, "T", patches, "west { type $sideT; }");
+    assert_eq!(m.add, [("east".to_string(), Source::None(Why::OwnData))]);
     // An aliased internalField: what it names; one not followed, as not uniform.
     let aliased = |internal: &str| {
         let doc = Document::parse(&format!("{internal}internalField $init;\nboundaryField\n{{\n}}\n")).unwrap();
