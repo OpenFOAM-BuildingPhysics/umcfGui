@@ -20,6 +20,7 @@ const CHANGE: &str = "workflow.change-dictionary";
 const CREATE: &str = "workflow.create-patch";
 const TOPO: &str = "workflow.topo-set";
 const VIEW: &str = "workflow.view-factors";
+const FIELDS: &str = "workflow.fields";
 
 pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
     let Some((d, problems)) = case.description() else { return };
@@ -152,6 +153,128 @@ pub(crate) fn check(case: &Case, out: &mut Vec<Diagnostic>) {
         create_patch(case, &d, out);
         topo_set(case, &d, out);
         view_factors(case, &d, out);
+        fields(case, &d, out);
+    }
+}
+
+/// `workflow.fields`: the start time's field files of each described region against its
+/// patches: those a file has no entry for (of their own or of a group), and what
+/// `workflow.dictionaries` gives each ([`umcf_model::field_entries`]). A region with
+/// `0.orig/<region>` is left out: `workflow.dictionaries` edits that, which isn't read here, and
+/// the scripts copy it to the start time. So is a file whose entries by pattern, `#include` or
+/// `$macro` may give a patch one (`bc.missing` says what it can of them).
+fn fields(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
+    use umcf_model::field_entries::{self as fe, Source};
+    if case.fields_pending {
+        return;
+    }
+    for r in d.regions.iter().filter(|r| !r.patches.is_empty()) {
+        if case.exists(&format!("0.orig/{}", r.name)) == Some(true) {
+            continue;
+        }
+        let Some(cr) = case.region(&r.name) else { continue };
+        let mesh = cr.patches.clone().unwrap_or_default();
+        // Each meshed patch's type and groups, and every name an entry may have (described,
+        // meshed, a group of either), worked out once for the region's fields.
+        let by_name: std::collections::HashMap<&str, fe::Meshed> = mesh
+            .iter()
+            // A name given twice (a broken boundary): its first, as the other checks take it.
+            .rev()
+            .map(|m| {
+                (m.name.as_str(), fe::Meshed { kind: m.kind.clone(), groups: umcf_model::patch_groups(&mesh, &m.name) })
+            })
+            .collect();
+        let meshed = |p: &str| by_name.get(p).cloned();
+        let mut known: HashSet<String> = r.patches.iter().map(|p| p.name.clone()).collect();
+        for p in &r.patches {
+            known.extend(fe::typed(r, p, &meshed).groups);
+        }
+        for (name, m) in &by_name {
+            known.insert((*name).to_string());
+            known.extend(m.groups.iter().cloned());
+        }
+        for f in &cr.fields {
+            // A table or another file without boundaryField (not a field), an editor's backup
+            // (`T~`) or one too large to edit: workflow.dictionaries passes them over.
+            if f.too_big || f.name.ends_with('~') || f.path.ends_with("~.gz") {
+                continue;
+            }
+            let Some(bcs) = f.bcs.as_ref().filter(|_| f.boundary_field || f.indirect) else { continue };
+            let keys: Vec<fe::Key> = bcs
+                .iter()
+                .map(|b| fe::Key {
+                    name: b.patch.clone(),
+                    pattern: b.pattern,
+                    // What the entry holds isn't kept here: only its type and data lists tell
+                    // whether workflow.dictionaries may copy it (its notes name the others).
+                    copy: (!b.lists).then(|| fe::Copy { kind: b.kind.clone(), text: String::new() }),
+                })
+                .collect();
+            // An internalField given by a `$macro` isn't followed here: taken as not uniform, as
+            // workflow.dictionaries takes one it can't follow (it may give such a patch one).
+            let nonuniform =
+                f.internal_size.is_some() || f.internal.as_deref().is_some_and(|v| v.trim().starts_with('$'));
+            let file = fe::File { keys, indirect: f.indirect, nonuniform };
+            let m = fe::missing(&f.name, r, &file, &meshed);
+            let keys = file.keys;
+            // Entries of patches neither described nor meshed (nor a group): left, OpenFOAM
+            // passes them over. Only told for a meshed region (without the mesh a key may be a
+            // group's).
+            let stale: Vec<&str> = if cr.patches.is_some() {
+                keys.iter().filter(|k| !k.pattern && !known.contains(&k.name)).map(|k| k.name.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            if m.add.is_empty() && stale.is_empty() {
+                continue;
+            }
+            let given: Vec<&str> =
+                m.add.iter().filter(|(_, s)| !matches!(s, Source::None(_))).map(|(p, _)| p.as_str()).collect();
+            let mut parts = Vec::new();
+            if !given.is_empty() {
+                parts.push(format!(
+                    "{} {}: workflow.dictionaries gives {} one where it can (another patch's of the role and kind of patch copied, the role's when the file has none, a constraint type its own; its notes name those whose role's entries can't be copied)",
+                    if given.len() == 1 { "patch" } else { "patches" },
+                    given.join(", "),
+                    if given.len() == 1 { "it" } else { "each" }
+                ));
+            }
+            // The others, by why.
+            let mut whys: Vec<(&fe::Why, Vec<&str>)> = Vec::new();
+            for (p, s) in &m.add {
+                if let Source::None(w) = s {
+                    match whys.iter_mut().find(|(x, _)| *x == w) {
+                        Some((_, ps)) => ps.push(p),
+                        None => whys.push((w, vec![p.as_str()])),
+                    }
+                }
+            }
+            for (w, ps) in whys {
+                parts.push(format!(
+                    "{} {} ({}): give {} one by hand",
+                    if ps.len() == 1 { "patch" } else { "patches" },
+                    ps.join(", "),
+                    fe::why(w),
+                    if ps.len() == 1 { "it" } else { "each" }
+                ));
+            }
+            let mut message =
+                if parts.is_empty() { String::new() } else { format!("no entry for described {}", parts.join("; ")) };
+            if !stale.is_empty() {
+                if !message.is_empty() {
+                    message.push_str("; ");
+                }
+                message.push_str(&format!(
+                    "{} for {} {} neither described nor in the mesh (left: OpenFOAM passes {} over; workflow.import describes a patch, or take {} out by hand)",
+                    if stale.len() == 1 { "an entry" } else { "entries" },
+                    if stale.len() == 1 { "patch" } else { "patches" },
+                    stale.join(", "),
+                    if stale.len() == 1 { "it" } else { "them" },
+                    if stale.len() == 1 { "it" } else { "them" }
+                ));
+            }
+            out.push(Diagnostic::new(Level::Warning, FIELDS, &f.path, message).region(&r.name).field(&f.name));
+        }
     }
 }
 
