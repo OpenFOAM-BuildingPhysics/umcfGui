@@ -282,8 +282,8 @@ fn is_mapped(kind: &str) -> bool {
     .contains(&kind)
 }
 
-/// `text` without its comments (`// …` to the end of the line, `/* … */`), strings kept as they
-/// are.
+/// `text` without its comments (`// …` to the end of the line, `/* … */`), strings and verbatim
+/// blocks (`#{ … #}`) kept as they are.
 fn uncommented(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -309,6 +309,11 @@ fn uncommented(text: &str) -> String {
         } else if let Some(after) = rest.strip_prefix("/*") {
             rest = after.find("*/").and_then(|i| after.get(i + 2..)).unwrap_or("");
             out.push(' ');
+        } else if rest.starts_with("#{") {
+            // A verbatim block keeps its text, comment markers and quotes included.
+            let end = rest.get(2..).and_then(|s| s.find("#}")).map_or(rest.len(), |i| i + 4);
+            out.push_str(rest.get(..end).unwrap_or(rest));
+            rest = rest.get(end..).unwrap_or("");
         } else {
             out.push(c);
             rest = rest.get(c.len_utf8()..).unwrap_or("");

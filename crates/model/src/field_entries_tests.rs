@@ -289,6 +289,14 @@ fn a_siblings_entry_taking_a_nonuniform_internal_field_isnt_copied() {
         [("yard".to_string(), Source::Patch("west".into())), ("north".to_string(), Source::Patch("west".into()))]
     );
     assert_eq!(uncommented("a /* b */ c // d\ne \"/* f */\" g"), "a   c \ne \"/* f */\" g");
+    assert_eq!(uncommented("a #{ /* // \" #} b /* c */"), "a #{ /* // \" #} b  ");
+    // A comment marker in a verbatim block doesn't hide what follows it.
+    let doc = parse(two, "west { type fixedValue; note #{ /* #}; value $internalField; }");
+    let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
+    assert_eq!(
+        m.add,
+        [("yard".to_string(), Source::None(Why::Nonuniform)), ("north".to_string(), Source::None(Why::Nonuniform))]
+    );
     // An internalField only an include at the top could bring is taken as not uniform: no
     // `$internalField` template, a template without it still given.
     let doc = Document::parse("#include \"initialConditions\"\nboundaryField\n{\n}\n").unwrap();
