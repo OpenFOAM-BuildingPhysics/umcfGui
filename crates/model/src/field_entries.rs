@@ -188,7 +188,7 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
                 .find(|(_, c)| match fits(c.kind.as_deref().unwrap_or("")) {
                     // An entry taking the internalField, which isn't uniform here: its values
                     // are the cells', not the patch's faces'.
-                    Ok(()) if file.nonuniform && c.text.contains("internalField") => {
+                    Ok(()) if file.nonuniform && uncommented(&c.text).contains("internalField") => {
                         misfit.get_or_insert(Why::Nonuniform);
                         false
                     }
@@ -280,6 +280,41 @@ fn is_mapped(kind: &str) -> bool {
         "mappedWallVariableThickness",
     ]
     .contains(&kind)
+}
+
+/// `text` without its comments (`// …` to the end of the line, `/* … */`), strings kept as they
+/// are.
+fn uncommented(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            // A string to its closing quote (a `\"` in it not closing it), or to the end.
+            let mut end = rest.len();
+            let mut escaped = false;
+            for (i, ch) in rest.char_indices().skip(1) {
+                match ch {
+                    '\\' if !escaped => escaped = true,
+                    '"' if !escaped => {
+                        end = i + 1;
+                        break;
+                    }
+                    _ => escaped = false,
+                }
+            }
+            out.push_str(rest.get(..end).unwrap_or(rest));
+            rest = rest.get(end..).unwrap_or("");
+        } else if let Some(after) = rest.strip_prefix("//") {
+            rest = after.find('\n').and_then(|i| after.get(i..)).unwrap_or("");
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.find("*/").and_then(|i| after.get(i + 2..)).unwrap_or("");
+            out.push(' ');
+        } else {
+            out.push(c);
+            rest = rest.get(c.len_utf8()..).unwrap_or("");
+        }
+    }
+    out
 }
 
 /// The `type` of a [`template`].
@@ -386,8 +421,11 @@ pub fn keys(doc: &umcf_foam_dict::Document) -> Option<File> {
         Some(name) => text(name.trim_start_matches('{').trim_end_matches('}')).filter(|v| !v.starts_with('$')),
         None => internal.clone(),
     };
-    let nonuniform = internal.is_some()
-        && resolved.is_none_or(|v| v.starts_with("nonuniform") || v.contains(umcf_foam_field::PLACEHOLDER));
+    let nonuniform = match internal {
+        // None here: one an `#include` or a `$macro` at the top may bring is taken as not uniform.
+        None => doc.root.items.iter().any(|i| matches!(i, Item::Directive { .. } | Item::Macro { .. })),
+        Some(_) => resolved.is_none_or(|v| v.starts_with("nonuniform") || v.contains(umcf_foam_field::PLACEHOLDER)),
+    };
     let Some(entry) = doc.root.get("boundaryField") else {
         // A field's (its internalField here, or a header naming a field class) whose rest may
         // come from an include or a macro.

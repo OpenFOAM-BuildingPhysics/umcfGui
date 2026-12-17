@@ -515,7 +515,8 @@ start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
   `$internalField`, and the field's `internalField` isn't uniform (a value per cell, after
   `mapFields`, `setFields` or a run), which no patch can take;
   an `internalField` given as a `$macro` counts as what it names at the top of the file, and
-  as not uniform when it names nothing there (the `workflow.fields` check, which doesn't follow
+  as not uniform when it names nothing there; one the file doesn't give, which an `#include`
+  or a `$macro` at the top may bring, as not uniform too (the `workflow.fields` check, which doesn't follow
   it, takes it as not uniform and may name a patch for you that the command still gives one);
 - its role has no entry above for that field and no other patch of its role has one: an inlet's
   profile, the radiation's `qr` and `qs` (their emissivity and albedo belong to the surface), a

@@ -213,9 +213,10 @@ fn fields(case: &Case, d: &Description, out: &mut Vec<Diagnostic>) {
                 })
                 .collect();
             // An internalField given by a `$macro` isn't followed here: taken as not uniform, as
-            // workflow.dictionaries takes one it can't follow (it may give such a patch one).
+            // workflow.dictionaries takes one it can't follow (it may give such a patch one). None
+            // in the file (one an `#include` brings, else none at all): not uniform either.
             let nonuniform =
-                f.internal_size.is_some() || f.internal.as_deref().is_some_and(|v| v.trim().starts_with('$'));
+                f.internal_size.is_some() || f.internal.as_deref().is_none_or(|v| v.trim().starts_with('$'));
             let file = fe::File { keys, indirect: f.indirect, nonuniform };
             let m = fe::missing(&f.name, r, &file, &meshed);
             let keys = file.keys;

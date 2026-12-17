@@ -281,6 +281,26 @@ fn a_siblings_entry_taking_a_nonuniform_internal_field_isnt_copied() {
         m.add,
         [("yard".to_string(), Source::None(Why::Nonuniform)), ("north".to_string(), Source::None(Why::Nonuniform))]
     );
+    // A comment naming it doesn't count; a string does (the safe side).
+    let doc = parse(two, "west { /* internalField isn't uniform */ type zeroGradient; // internalField\n }");
+    let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
+    assert_eq!(
+        m.add,
+        [("yard".to_string(), Source::Patch("west".into())), ("north".to_string(), Source::Patch("west".into()))]
+    );
+    assert_eq!(uncommented("a /* b */ c // d\ne \"/* f */\" g"), "a   c \ne \"/* f */\" g");
+    // An internalField only an include at the top could bring is taken as not uniform: no
+    // `$internalField` template, a template without it still given.
+    let doc = Document::parse("#include \"initialConditions\"\nboundaryField\n{\n}\n").unwrap();
+    let file = keys(&doc).unwrap();
+    assert!(file.nonuniform);
+    let m = missing(
+        "T",
+        &region(RegionKind::Fluid, vec![patch("outlet", Some(Role::Outlet)), patch("side", Some(Role::Side))]),
+        &file,
+        &|_| None,
+    );
+    assert_eq!(m.add, [("outlet".to_string(), Source::None(Why::Nonuniform)), ("side".to_string(), Source::Role)]);
     // A uniform one is copied.
     let doc = parse("uniform 300", west);
     let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
