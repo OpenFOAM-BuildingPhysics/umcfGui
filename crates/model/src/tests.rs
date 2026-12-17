@@ -1729,4 +1729,21 @@ fn the_growth_estimate_bounds_a_deep_indent_and_a_long_comment_before_a_brace() 
     copy_entry(&mut d, "west", &["west"], "east").unwrap();
     copy_entry(&mut d, "west", &["west", "east"], "north").unwrap();
     assert!((d.to_string().len() - before) as u64 <= bound, "{} > {bound}", d.to_string().len() - before);
+    // A comment on a line before the source's key isn't copied, nor counted for each copy.
+    let src = format!(
+        "internalField uniform 0;\nboundaryField\n{{\n    // {}\n    west {{ type zeroGradient; }}\n}}\n",
+        "x".repeat(1000)
+    );
+    let mut d = umcf_foam_dict::Document::parse(&src).unwrap();
+    let add: Vec<(String, Source)> = (0..20).map(|i| (format!("p{i}"), Source::Patch("west".into()))).collect();
+    let bound = entries_growth(&d, &add);
+    assert!(bound < 20 * 1000, "{bound}");
+    let before = d.to_string().len();
+    let mut after = vec!["west".to_string()];
+    for (p, _) in &add {
+        let names: Vec<&str> = after.iter().map(String::as_str).collect();
+        copy_entry(&mut d, "west", &names, p).unwrap();
+        after.push(p.clone());
+    }
+    assert!((d.to_string().len() - before) as u64 <= bound, "{} > {bound}", d.to_string().len() - before);
 }

@@ -490,8 +490,14 @@ role a `wall`, as `createPatch` makes it). An entry is copied only between patch
 same kind of condition (a wall's, a plain patch's), and a role's entry is given only to a wall or
 a plain patch. A constraint type takes its own condition, `{ type symmetryPlane; }` and the like,
 and an `empty` patch none (OpenFOAM gives it one). A patch not meshed yet whose type is a wall's
-is in the group `wall`, so an entry `wall` covers it. A coupled condition (the CFDHAM ones, but `…TransferCoeffInterior`) is
-given, copied or as its role's, only to a mapped patch (`mappedWall`, …) or one with a partner,
+is in the group `wall`, so an entry `wall` covers it. A coupled condition (the CFDHAM ones, but `…TransferCoeffInterior`, and the coupled
+temperatures `compressible::turbulentTemperatureCoupledBaffleMixed`,
+`compressible::turbulentTemperatureRadCoupledMixed` and `coupledTemperature`), and a condition
+that reads the faces a mapped patch maps its own to and stops on any other (`mapped`,
+`mappedFixedInternalValue`, `mappedFlowRate`, `mappedFlowRateVelocity`, `mappedVelocityFlux`,
+`movingMappedWallVelocity`: a recycling inlet's, say; not
+`mappedField` or `mappedValue`, which may carry a map of their own, nor the vegetation's
+`mappedLeafTemperature` on a `mappedInternal` patch) is given, copied or as its role's, only to a mapped patch (`mappedWall`, …) or one with a partner,
 which the workflow's `changeDictionaryDict` makes mapped when the region's steps run
 `changeDictionary`; a wall function (`nutkWallFunction`,
 …) only to a wall. The patch it is copied from is the first of its role, in the description's
@@ -505,8 +511,9 @@ start time's fields; in `0.orig` or a `.bckp` file by editing it), when:
 - its type pairs its faces with others' (`cyclic`, `processor`, …);
 - the entry it would get is a coupled condition and it is neither mapped nor has a partner
   (`workflow.patch` gives it one) in a region whose steps run `changeDictionary`, or a wall function and it isn't a wall;
-- its role's entry takes `$internalField` as its value, and the field's `internalField` isn't
-  uniform (a value per cell, after `mapFields`, `setFields` or a run), which no patch can take;
+- its role's entry, or the entry of each other patch of its role that could be copied, takes
+  `$internalField`, and the field's `internalField` isn't uniform (a value per cell, after
+  `mapFields`, `setFields` or a run), which no patch can take;
   an `internalField` given as a `$macro` counts as what it names at the top of the file, and
   as not uniform when it names nothing there (the `workflow.fields` check, which doesn't follow
   it, takes it as not uniform and may name a patch for you that the command still gives one);

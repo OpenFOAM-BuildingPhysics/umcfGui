@@ -186,6 +186,12 @@ pub fn missing(field: &str, r: &RegionDesc, file: &File, mesh: &dyn Fn(&str) -> 
                 .iter()
                 .filter_map(|(name, c)| c.filter(|c| copyable(c, name)).map(|c| (name, c)))
                 .find(|(_, c)| match fits(c.kind.as_deref().unwrap_or("")) {
+                    // An entry taking the internalField, which isn't uniform here: its values
+                    // are the cells', not the patch's faces'.
+                    Ok(()) if file.nonuniform && c.text.contains("internalField") => {
+                        misfit.get_or_insert(Why::Nonuniform);
+                        false
+                    }
                     Ok(()) => true,
                     Err(w) => {
                         misfit.get_or_insert(w);
@@ -239,7 +245,27 @@ pub fn typed(r: &RegionDesc, p: &crate::description::PatchDesc, mesh: &dyn Fn(&s
 /// Whether a condition of type `t` needs a mapped patch: urbanMicroclimateFoam's coupled
 /// conditions (all `CFDHAM…` but `…TransferCoeffInterior`), as the `bc.patch-type` check has it.
 fn needs_mapped(t: &str) -> bool {
-    t.starts_with("compressible::CFDHAM") && !t.ends_with("TransferCoeffInterior")
+    (t.starts_with("compressible::CFDHAM") && !t.ends_with("TransferCoeffInterior"))
+        // OpenFOAM-8's and -12's coupled temperatures stop on a patch that isn't mapped.
+        || [
+            "compressible::turbulentTemperatureCoupledBaffleMixed",
+            "compressible::turbulentTemperatureRadCoupledMixed",
+            "coupledTemperature",
+        ]
+        .contains(&t)
+        // The mapped conditions that read the faces a mapped patch maps theirs to (a recycling
+        // inlet's, say) and stop on any other: not those that may carry a map of their own
+        // (`mappedField`, `mappedValue`) or read a `mappedInternal` patch's cells
+        // (`mappedInternalValue`, the vegetation's `mappedLeafTemperature`).
+        || [
+            "mapped",
+            "mappedFixedInternalValue",
+            "mappedFlowRate",
+            "mappedFlowRateVelocity",
+            "mappedVelocityFlux",
+            "movingMappedWallVelocity",
+        ]
+        .contains(&t)
 }
 
 /// Whether a patch type maps its faces to another region's as the coupled conditions need: the
@@ -409,7 +435,7 @@ pub fn why(w: &Why) -> String {
         }
         Why::OwnData => "the other patches of its role have entries that can't be copied to it (data of their own: timeVaryingMappedFixedValue reads constant/boundaryData/<patch>, a file named after the patch, data lists; an entry given more than once, which OpenFOAM merges; or an entry that isn't a dictionary or has no type of its own): it needs its own".to_string(),
         Why::Nonuniform => {
-            "its role's entry takes the field's internalField as its value, which isn't uniform here".to_string()
+            "its role's entry, or the other patches of its role's, takes the field's internalField, which isn't uniform here".to_string()
         }
         Why::Paired(kind) => format!("its type {kind} pairs its faces with others': it takes a condition of its own"),
         Why::NotPlain => "its name isn't a plain word (written quoted, OpenFOAM would read it as a pattern)".to_string(),

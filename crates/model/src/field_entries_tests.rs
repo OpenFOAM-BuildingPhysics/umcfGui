@@ -238,6 +238,59 @@ fn a_nonuniform_field_or_a_name_that_isnt_plain_gets_none() {
 }
 
 #[test]
+fn a_recycling_inlets_mapped_condition_isnt_copied_to_a_plain_inlet() {
+    let mesh = |p: &str| match p {
+        "west" => Some(Meshed { kind: "mappedPatch".into(), groups: Vec::new() }),
+        _ => Some(Meshed { kind: "patch".into(), groups: Vec::new() }),
+    };
+    let patches = vec![patch("west", Some(Role::Inlet)), patch("east", Some(Role::Inlet))];
+    let doc = field("west { type mapped; value uniform (1 0 0); }");
+    let m = missing("U", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mesh);
+    assert_eq!(m.add, [("east".to_string(), Source::None(Why::NeedsMapped("mapped".into())))]);
+    // One that may carry a map of its own is copied.
+    for t in ["mappedValue", "mappedField"] {
+        let patches = vec![patch("west", Some(Role::Inlet)), patch("east", Some(Role::Inlet))];
+        let doc = field(&format!("west {{ type {t}; value uniform (1 0 0); }}"));
+        let m = missing("U", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mesh);
+        assert_eq!(m.add, [("east".to_string(), Source::Patch("west".into()))], "{t}");
+    }
+    // The vegetation's leaf temperature, on a mappedInternal canopy patch, is copied.
+    let mesh = |_: &str| Some(Meshed { kind: "mappedInternal".into(), groups: Vec::new() });
+    let patches = vec![patch("canopy1", Some(Role::Canopy)), patch("canopy2", Some(Role::Canopy))];
+    let doc = field("canopy1 { type mappedLeafTemperature; value uniform 300; }");
+    let m = missing("T", &region(RegionKind::Vegetation, patches), &keys(&doc).unwrap(), &mesh);
+    assert_eq!(m.add, [("canopy2".to_string(), Source::Patch("canopy1".into()))]);
+}
+
+#[test]
+fn a_siblings_entry_taking_a_nonuniform_internal_field_isnt_copied() {
+    let patches =
+        || vec![patch("west", Some(Role::Side)), patch("yard", Some(Role::Side)), patch("north", Some(Role::Side))];
+    let parse = |internal: &str, entries: &str| {
+        Document::parse(&format!("internalField {internal};\nboundaryField\n{{\n{entries}\n}}\n")).unwrap()
+    };
+    let two = "nonuniform List<scalar> 2(1 2)";
+    let west = "west { type fixedValue; value $internalField; }";
+    // Passed over for a later one that doesn't take it; with none, noted.
+    let doc = parse(two, &format!("{west}\nyard {{ type zeroGradient; }}"));
+    let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
+    assert_eq!(m.add, [("north".to_string(), Source::Patch("yard".into()))]);
+    let doc = parse(two, west);
+    let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
+    assert_eq!(
+        m.add,
+        [("yard".to_string(), Source::None(Why::Nonuniform)), ("north".to_string(), Source::None(Why::Nonuniform))]
+    );
+    // A uniform one is copied.
+    let doc = parse("uniform 300", west);
+    let m = missing("T", &region(RegionKind::Fluid, patches()), &keys(&doc).unwrap(), &|_| None);
+    assert_eq!(
+        m.add,
+        [("yard".to_string(), Source::Patch("west".into())), ("north".to_string(), Source::Patch("west".into()))]
+    );
+}
+
+#[test]
 fn a_coupled_condition_needs_a_mapped_patch_and_a_wall_function_a_wall() {
     // Meshed as a plain wall, no partner: neither the role's coupled T nor a mappedWall's copy.
     let mesh = |p: &str| match p {
@@ -279,6 +332,24 @@ fn a_coupled_condition_needs_a_mapped_patch_and_a_wall_function_a_wall() {
     let doc = field(&format!("street {{ type {coupled_t}; value uniform 300; }}\nyard {{ type zeroGradient; }}"));
     let m = missing("T", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mesh);
     assert_eq!(m.add, [("roofs".to_string(), Source::Patch("yard".into()))]);
+    // OpenFOAM-8's and -12's coupled temperatures need one too: not copied to a plain wall, copied
+    // to a mapped one.
+    for t in [
+        "compressible::turbulentTemperatureCoupledBaffleMixed",
+        "compressible::turbulentTemperatureRadCoupledMixed",
+        "coupledTemperature",
+        "mapped",
+        "mappedFlowRate",
+    ] {
+        let patches = vec![patch("street", Some(Role::Coupled)), patch("roofs", Some(Role::Coupled))];
+        let doc = field(&format!("street {{ type {t}; value uniform 300; }}"));
+        let m = missing("T", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mesh);
+        assert_eq!(m.add, [("roofs".to_string(), Source::None(Why::NeedsMapped(t.into())))], "{t}");
+        let mapped = |_: &str| Some(Meshed { kind: "mappedWall".into(), groups: vec!["wall".into()] });
+        let patches = vec![patch("street", Some(Role::Coupled)), patch("roofs", Some(Role::Coupled))];
+        let m = missing("T", &region(RegionKind::Fluid, patches), &keys(&doc).unwrap(), &mapped);
+        assert_eq!(m.add, [("roofs".to_string(), Source::Patch("street".into()))], "{t}");
+    }
 }
 
 #[test]

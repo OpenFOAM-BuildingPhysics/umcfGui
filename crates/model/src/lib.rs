@@ -580,11 +580,19 @@ fn entries_growth(doc: &umcf_foam_dict::Document, add: &[(String, field_entries:
     let pad = bf_entry
         .map_or(0, |e| last_line(&e.key.lead) + 4)
         .max(bf_dict.map_or(0, |bf| bf.items.iter().map(|i| last_line(&i.key_tok().lead)).max().unwrap_or(0)));
-    // A copy is the whole source entry (the comments before its braces too).
+    // A copy is the whole source entry (the comments before its braces too), but for what comes
+    // before its key, which the copy doesn't take.
     let source_len = |q: &str| {
         bf_dict
-            .and_then(|bf| bf.items.iter().rfind(|i| matches!(i, umcf_foam_dict::Item::Entry(e) if e.key.text == q)))
-            .map_or(0, |i| i.to_string().len())
+            .and_then(|bf| {
+                bf.items.iter().rev().find_map(|i| match i {
+                    umcf_foam_dict::Item::Entry(e) if e.key.text == q => {
+                        Some(i.to_string().len().saturating_sub(e.key.lead.len()))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(0)
     };
     add.iter()
         .map(|(p, source)| {
