@@ -21,7 +21,7 @@ The short version:
   its copyright line and names its source file and commit.
 - **Pull requests** target `main`, never another pull request; each push is first reviewed by
   someone other than its author, a CodeRabbit review must cover the head, and the maintainer
-  merges (AGENTS.md §8).
+  merges, or an agent in automatic review mode once CodeRabbit approves the head (AGENTS.md §8).
 
 ## The solver source
 

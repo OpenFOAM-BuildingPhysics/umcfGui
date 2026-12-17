@@ -225,9 +225,19 @@ as it was, isn't done.
   are read or written. Docs, tests, CI and small fixes don't get one. The review counts against
   a subscription's usage, and it starts only when asked: the maintainer, or an agent with the
   maintainer's go, comments `/claude-review`.
-- **Merges are manual.** No auto-merge: the maintainer merges. `--admin` only for the one pull
-  request the maintainer names, never carried over to the next. Remote branches are deleted
-  only when the maintainer says so. (Since #43.)
+- **Merges are manual.** No GitHub auto-merge (`--auto`): the maintainer merges. `--admin` only
+  for the one pull request the maintainer names, never carried over to the next. Remote
+  branches are deleted only when the maintainer says so. (Since #43.)
+- **Except in automatic review mode.** When the maintainer turns it on for named pull requests,
+  an agent works through each review round on its own (an independent review and `cargo xtask
+  ci` before every push, the threads answered and resolved) and merges the pull request itself
+  once CodeRabbit's latest review is an approval (`APPROVED`) of the current head, every thread
+  is resolved, its outside-diff comments are read and CI is green: `gh pr merge <n> --squash
+  --match-head-commit <sha>`, never `--auto` or `--admin`, the branch kept. A branch behind
+  `main` is brought up to date by a normal push (a new round). `/claude-review` still needs the
+  maintainer's go. It stops and asks on a person's comment or review, a decision of scope or
+  design, or fixes that keep drawing new findings, and goes on once the maintainer answers. The
+  mode ends when the maintainer turns it off or its pull requests are merged.
 - **No attribution lines** (`Co-Authored-By:`, "Generated with …") in commit messages or pull
   request descriptions, whatever an agent's defaults say.
 - **The docs come with the change** (§6, §9).
