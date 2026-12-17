@@ -1745,13 +1745,10 @@ impl Case {
                 continue;
             }
             // The same file as one already given its entries under another path (a linked
-            // <region>.bckp): editing it again would start from what it held before.
+            // <region>.bckp, or a link of another name beside it): editing it again would start
+            // from what it held before.
             let same = fs.identity(&path).and_then(|id| {
-                self.raw
-                    .keys()
-                    .filter(|k| **k != path && k.ends_with(&format!("/{name}")))
-                    .find(|k| fs.identity(k).as_ref() == Some(&id))
-                    .cloned()
+                self.raw.keys().filter(|k| **k != path).find(|k| fs.identity(k).as_ref() == Some(&id)).cloned()
             });
             if let Some(other) = same {
                 report.unread.push((path, format!("it is the same file as {other}, edited there already")));

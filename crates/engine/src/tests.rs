@@ -6327,6 +6327,43 @@ fn a_zone_holding_another_key_isnt_edited_over_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_field_linked_under_another_name_gets_its_entries_once() {
+    use umcf_model::description::{PatchDesc, Role};
+    let dir = std::env::temp_dir().join(format!("umcf-engine-{}-fill-linked", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session::with_backup(".umcfgui/backup/test");
+    s.execute("case.new", &canyon_params(&dir, 12)).unwrap();
+    let (mut d, _) = s.case().unwrap().description().unwrap();
+    let patch = |name: &str| PatchDesc {
+        name: name.into(),
+        role: Some(Role::Side),
+        partner: None,
+        from: Vec::new(),
+        kind: None,
+        view_factors: None,
+    };
+    d.regions.iter_mut().find(|r| r.name == "air").unwrap().patches = vec![patch("side1"), patch("side2")];
+    std::fs::write(dir.join("system/umcfWorkflow"), d.write()).unwrap();
+    let t = "FoamFile { version 2.0; format ascii; class volScalarField; object T; }\n\
+             dimensions [0 0 0 1 0 0 0];\ninternalField uniform 290;\nboundaryField\n{\n    side1 { type zeroGradient; }\n}\n";
+    std::fs::create_dir_all(dir.join("0/air")).unwrap();
+    std::fs::write(dir.join("0/air/T"), t).unwrap();
+    // The same file under another name in the same directory.
+    std::os::unix::fs::symlink("T", dir.join("0/air/Tlink")).unwrap();
+    s.execute("case.open", &json!({ "path": dir.to_str().unwrap(), "discard": true })).unwrap();
+    let out = s.execute("workflow.dictionaries", &json!({})).unwrap();
+    assert_eq!(out.data["fields"], json!([{ "file": "0/air/T", "patches": ["side2"] }]), "{}", out.data);
+    let notes: Vec<&str> = out.data["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(notes.iter().any(|n| n.contains("0/air/Tlink") && n.contains("the same file as 0/air/T")), "{notes:?}");
+    s.execute("case.save", &json!({})).unwrap();
+    let now = std::fs::read_to_string(dir.join("0/air/T")).unwrap();
+    assert_eq!(now.matches("side2").count(), 1, "{now}");
+    assert!(std::fs::symlink_metadata(dir.join("0/air/Tlink")).unwrap().file_type().is_symlink());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_fields_get_an_entry_for_each_described_patch_by_its_role() {
     use umcf_model::description::{PatchDesc, Role};

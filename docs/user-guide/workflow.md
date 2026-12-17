@@ -547,8 +547,8 @@ temperature. Those are the case's choices, which a patch with a sibling of its r
 Backups (`T.orig`, `T~`, compressed or not), hidden files, and a compressed file beside a plain one of the same
 name are passed over, as the start time's fields are read. A file that can't be read or edited
 (too large, or too large once given its entries; not a dictionary this reads; the same file as
-one already given its entries, through a linked directory) is noted; the others are still given
-their entries. A file too large to be read is taken for a field, and noted, only when it is
+one already given its entries, through a linked directory or a link of another name) is noted;
+the others are still given their entries. A file too large to be read is taken for a field, and noted, only when it is
 compressed or names `boundaryField` in its first 64 KiB; another is passed over as a table, so a
 plain field that large whose `boundaryField` comes later isn't noted. A case opened without its
 fields (`case.open` with `fields` false) gets none.
